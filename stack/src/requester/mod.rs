@@ -34,7 +34,7 @@ mod attest;
 mod capabilities;
 mod chunk;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod version;
 
 pub use attest::Attestation;
@@ -209,6 +209,13 @@ pub struct SpdmRequester<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V
     sig_algo: SpdmPalAsymAlgo,
     /// VCA/M1/L1 transcript, mirrored byte-for-byte against the responder.
     transcript: Transcript<H::State>,
+    /// Responder capability flags from CAPABILITIES; empty until negotiated.
+    peer_flags: CapFlags,
+    /// Responder `DataTransferSize` from CAPABILITIES; the largest message it
+    /// accepts whole.
+    peer_data_transfer_size: u32,
+    /// Handle for the next chunked (CHUNK_SEND) request.
+    chunk_handle: u8,
 }
 
 impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
@@ -237,6 +244,9 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             version: SpdmVersion::V10,
             sig_algo: SpdmPalAsymAlgo::EccP384,
             transcript: Transcript::new(),
+            peer_flags: CapFlags::EMPTY,
+            peer_data_transfer_size: 0,
+            chunk_handle: 0,
         }
     }
 

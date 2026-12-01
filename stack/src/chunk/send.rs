@@ -15,7 +15,7 @@
 //! CHUNK_SEND large-request reassembly.
 
 use spdm_codec::{
-    CapFlags, CapabilitiesBody, ChunkSendAckBodyV13, ChunkSendAckBodyV14, ChunkSendReqBody,
+    CapFlags, CapabilitiesBody, ChunkSendAckBodyV13, ChunkSendAckBodyV14, ChunkSenderBody,
     ReqRespCode, SpdmMsgHdrPdu, SpdmVersion, VendorDefinedReqPdu, VendorDefinedRspPdu, WireWriter,
     CHUNK_ACK_ATTR_EARLY_ERROR, CHUNK_ATTR_LAST_CHUNK,
 };
@@ -149,9 +149,11 @@ fn build_chunk_send_ack<'a, Pal: SpdmPal>(
     version: SpdmVersion,
     early_error: bool,
     handle: u8,
-    chunk_seq_num: u16,
+    chunk_seq_num: impl Into<u32>,
     response_to_large_request: &[u8],
 ) -> SpdmResult<PalBytes<'a, Pal>> {
+    // SPDM 1.3 and lower echo only the low 16 bits: the upper 16 are reserved.
+    let chunk_seq_num = chunk_seq_num.into();
     let head = pal.header_size();
     let raw_len = if version <= SpdmVersion::V13 {
         head + SpdmMsgHdrPdu::SIZE + ChunkSendAckBodyV13::SIZE + response_to_large_request.len()
@@ -169,7 +171,7 @@ fn build_chunk_send_ack<'a, Pal: SpdmPal>(
                 0
             },
             handle,
-            chunk_seq_num: U16::new(chunk_seq_num),
+            chunk_seq_num: U16::new(chunk_seq_num as u16),
         })?;
     } else {
         w.write(&ChunkSendAckBodyV14 {
@@ -179,7 +181,7 @@ fn build_chunk_send_ack<'a, Pal: SpdmPal>(
                 0
             },
             handle,
-            chunk_seq_num: U32::new(chunk_seq_num as u32),
+            chunk_seq_num: U32::new(chunk_seq_num),
         })?;
     }
     w.write_bytes(response_to_large_request)?;
@@ -212,7 +214,7 @@ const LARGE_REQUEST_RESPONSE_BUF_SIZE: usize = 512;
 
 enum ChunkProcessError {
     Spdm(SpdmError),
-    Early { handle: u8, chunk_seq_num: u16 },
+    Early { handle: u8, chunk_seq_num: u32 },
 }
 
 fn process_chunk_send<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
@@ -250,19 +252,27 @@ fn process_chunk_send<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
         return Err(ChunkProcessError::Spdm(SPDM_VERSION_MISMATCH));
     }
 
-    let (chunk_req, rest) = ChunkSendReqBody::ref_from_prefix(body)
+    let (chunk_req, rest) = ChunkSenderBody::ref_from_prefix(body)
         .map_err(|_| ChunkProcessError::Spdm(SPDM_INVALID_REQUEST))?;
     let handle = chunk_req.handle;
-    let chunk_seq_num = chunk_req.chunk_seq_num.get();
+    let wire_seq_num = chunk_req.chunk_seq_num.get();
     let chunk_size = chunk_req.chunk_size.get() as usize;
     let last_chunk = (chunk_req.chunk_sender_attr & CHUNK_ATTR_LAST_CHUNK) != 0;
-    if chunk_req.reserved.get() != 0 || (chunk_req.chunk_sender_attr & !CHUNK_ATTR_LAST_CHUNK) != 0
-    {
+    // Non-zero reserved bytes (SPDM 1.3 and lower) and reserved attribute bits
+    // are an early error, as is a sequence number beyond the 16 bits reassembly
+    // tracks. The ack still echoes what the peer sent.
+    let seq16 = chunk_req
+        .seq_num(state.version)
+        .and_then(|seq| u16::try_from(seq).ok());
+    let (Some(chunk_seq_num), true) = (
+        seq16,
+        (chunk_req.chunk_sender_attr & !CHUNK_ATTR_LAST_CHUNK) == 0,
+    ) else {
         return Err(ChunkProcessError::Early {
             handle,
-            chunk_seq_num,
+            chunk_seq_num: wire_seq_num,
         });
-    }
+    };
 
     if !state.large_msg_ctx.request_in_progress() {
         process_first_chunk(
@@ -280,7 +290,7 @@ fn process_chunk_send<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
         )
         .map_err(|_| ChunkProcessError::Early {
             handle,
-            chunk_seq_num,
+            chunk_seq_num: wire_seq_num,
         })?;
     } else {
         process_next_chunk(
@@ -296,7 +306,7 @@ fn process_chunk_send<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
         )
         .map_err(|_| ChunkProcessError::Early {
             handle,
-            chunk_seq_num,
+            chunk_seq_num: wire_seq_num,
         })?;
     }
 
@@ -339,7 +349,7 @@ fn process_first_chunk<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
     }
     let min_chunk_size = CapabilitiesBody::MIN_DATA_TRANSFER_SIZE as usize
         - SpdmMsgHdrPdu::SIZE
-        - ChunkSendReqBody::SIZE
+        - ChunkSenderBody::SIZE
         - 4;
 
     // CHUNK_SEND is valid only above our single-frame limit and within our
@@ -449,7 +459,7 @@ fn process_next_chunk<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
     }
     let min_chunk_size = CapabilitiesBody::MIN_DATA_TRANSFER_SIZE as usize
         - SpdmMsgHdrPdu::SIZE
-        - ChunkSendReqBody::SIZE;
+        - ChunkSenderBody::SIZE;
     let invalid = chunk_seq_num == 0
         || state.large_msg_ctx.state.handle != handle
         || state.large_msg_ctx.state.seq_num.wrapping_add(1) != chunk_seq_num
@@ -1216,7 +1226,9 @@ mod tests {
 
     use super::*;
 
-    use super::support::{chunk_send_request, chunking_state, TestHashState, TestIo, TestPal};
+    use super::support::{
+        chunk_send_request, chunk_send_request_v, chunking_state, TestHashState, TestIo, TestPal,
+    };
 
     // A fictional vendor used only to drive the generic VDM streaming path. The
     // 2-byte ID (PCI-SIG registry) also covers a vendor_id_len other than the
@@ -1684,6 +1696,260 @@ mod tests {
         req.extend_from_slice(&TEST_VDM_COMMAND_HDR);
         req.extend_from_slice(token_payload);
         req
+    }
+
+    fn v14_vdm_stream_pal_and_request() -> (TestPal, Vec<u8>) {
+        let pal = TestPal {
+            mtu: 96,
+            ..TestPal::default()
+        };
+        let mut payload = vec![0u8; MAILBOX_WORD_LEN + MAILBOX_DATA_LEN];
+        payload[..MAILBOX_WORD_LEN].copy_from_slice(&0xAABB_CCDDu32.to_le_bytes());
+        let mut req = vendor_defined_stream_request(&payload);
+        req[0] = SpdmVersion::V14.to_u8();
+        (pal, req)
+    }
+
+    /// Delivers each message the Requester sends straight to `handle_chunk_send`
+    /// and hands back its reply.
+    struct ResponderLink<'a> {
+        state: &'a mut ConnectionState<TestHashState, Vec<u8>>,
+        sessions: &'a mut Sessions<TestPal, 1>,
+        pal: &'a TestPal,
+        vdm: &'a CaptureVdmBackend,
+        reply: Vec<u8>,
+        frames: usize,
+    }
+
+    impl crate::requester::RequesterTransport for ResponderLink<'_> {
+        fn send(&mut self, msg: &[u8]) -> spdm_errors::PalResult<()> {
+            let io = TestIo::message(msg.to_vec());
+            let rsp = handle_chunk_send(
+                self.state,
+                self.sessions,
+                self.pal,
+                &io,
+                self.vdm,
+                msg,
+                None,
+                true,
+            )
+            .map_err(|_| spdm_errors::codes::INVARIANT)?;
+            self.reply = rsp.to_vec();
+            self.frames += 1;
+            Ok(())
+        }
+
+        fn recv(&mut self, buf: &mut [u8]) -> spdm_errors::PalResult<usize> {
+            let dst = buf
+                .get_mut(..self.reply.len())
+                .ok_or(spdm_errors::codes::INVARIANT)?;
+            dst.copy_from_slice(&self.reply);
+            Ok(self.reply.len())
+        }
+    }
+
+    #[test]
+    fn requester_send_large_request_interoperates_with_responder_chunk_send() {
+        for version in [SpdmVersion::V12, SpdmVersion::V13, SpdmVersion::V14] {
+            let pal = TestPal {
+                mtu: 96,
+                ..TestPal::default()
+            };
+            let mut state = chunking_state();
+            state.version = version;
+            let mut sessions = test_sessions();
+            let vdm = CaptureVdmBackend::new();
+
+            let mut host_mailbox_payload = vec![0u8; MAILBOX_WORD_LEN + MAILBOX_DATA_LEN];
+            host_mailbox_payload[..MAILBOX_WORD_LEN].copy_from_slice(&0xAABB_CCDDu32.to_le_bytes());
+            for (i, b) in host_mailbox_payload[MAILBOX_WORD_LEN..]
+                .iter_mut()
+                .enumerate()
+            {
+                *b = i as u8;
+            }
+            let mut large_req = vendor_defined_stream_request(&host_mailbox_payload);
+            large_req[0] = version.to_u8();
+            assert!(large_req.len() > pal.mtu());
+
+            let link = ResponderLink {
+                state: &mut state,
+                sessions: &mut sessions,
+                pal: &pal,
+                vdm: &vdm,
+                reply: Vec::new(),
+                frames: 0,
+            };
+            let mut requester = crate::requester::test_support::chunking_requester(
+                link,
+                version,
+                u32::try_from(pal.mtu()).unwrap(),
+            );
+            let mut out = [0u8; 64];
+            let n = requester.send_large_request(&large_req, &mut out).unwrap();
+
+            // The Responder reassembled the request and answered it.
+            assert_eq!(
+                &out[..2],
+                [version.to_u8(), ReqRespCode::VENDOR_DEFINED_RESPONSE.0]
+            );
+            assert!(n >= 2);
+            assert_eq!(
+                vdm.captured_token_payload.take(),
+                Some(host_mailbox_payload)
+            );
+            assert!(requester.into_transport().frames > 1);
+            assert!(!state.large_msg_ctx.request_in_progress());
+        }
+    }
+
+    #[test]
+    fn v14_chunk_send_uses_32_bit_sequence_number() {
+        let (pal, large_req) = v14_vdm_stream_pal_and_request();
+        let mut state = chunking_state();
+        state.version = SpdmVersion::V14;
+        let mut sessions = test_sessions();
+        let vdm = CaptureVdmBackend::new();
+
+        let (first, second) = large_req.split_at(VDM_FIRST_CHUNK_LEN);
+        let first_chunk =
+            chunk_send_request_v(SpdmVersion::V14, 9, 0, false, Some(large_req.len()), first);
+        let second_chunk = chunk_send_request_v(SpdmVersion::V14, 9, 1, true, None, second);
+
+        let mut ack = |chunk: &[u8]| {
+            let io = TestIo::message(chunk.to_vec());
+            handle_chunk_send(
+                &mut state,
+                &mut sessions,
+                &pal,
+                &io,
+                &vdm,
+                chunk,
+                None,
+                true,
+            )
+            .unwrap()
+            .to_vec()
+        };
+        // 1.4 ack: attr, handle, 4-byte sequence number.
+        assert_eq!(
+            ack(&first_chunk),
+            [
+                SpdmVersion::V14.to_u8(),
+                ReqRespCode::CHUNK_SEND_ACK.0,
+                0,
+                9,
+                0,
+                0,
+                0,
+                0
+            ]
+        );
+        let last = ack(&second_chunk);
+        assert_eq!(
+            last[..8],
+            [
+                SpdmVersion::V14.to_u8(),
+                ReqRespCode::CHUNK_SEND_ACK.0,
+                0,
+                9,
+                1,
+                0,
+                0,
+                0
+            ]
+        );
+        assert!(!state.large_msg_ctx.request_in_progress());
+    }
+
+    #[test]
+    fn v13_nonzero_reserved_bytes_are_early_error() {
+        let (pal, large_req) = v14_vdm_stream_pal_and_request();
+        let mut state = chunking_state();
+        let mut sessions = test_sessions();
+        let vdm = CaptureVdmBackend::new();
+
+        // Under 1.2 the upper 16 bits of the ChunkSeqNo field are reserved.
+        let first = &large_req[..VDM_FIRST_CHUNK_LEN];
+        let chunk = chunk_send_request_v(
+            SpdmVersion::V12,
+            9,
+            0x0001_0000,
+            false,
+            Some(large_req.len()),
+            first,
+        );
+        let io = TestIo::message(chunk.clone());
+        let rsp = handle_chunk_send(
+            &mut state,
+            &mut sessions,
+            &pal,
+            &io,
+            &vdm,
+            &chunk,
+            None,
+            true,
+        )
+        .unwrap();
+        // The 1.2 ack echoes the 16-bit sequence number.
+        assert_eq!(
+            rsp[..6],
+            [
+                SpdmVersion::V12.to_u8(),
+                ReqRespCode::CHUNK_SEND_ACK.0,
+                CHUNK_ACK_ATTR_EARLY_ERROR,
+                9,
+                0,
+                0
+            ]
+        );
+        assert!(!state.large_msg_ctx.request_in_progress());
+    }
+
+    #[test]
+    fn v14_sequence_number_beyond_16_bits_is_early_error_and_echoed() {
+        let (pal, large_req) = v14_vdm_stream_pal_and_request();
+        let mut state = chunking_state();
+        state.version = SpdmVersion::V14;
+        let mut sessions = test_sessions();
+        let vdm = CaptureVdmBackend::new();
+
+        let first = &large_req[..VDM_FIRST_CHUNK_LEN];
+        let chunk = chunk_send_request_v(
+            SpdmVersion::V14,
+            9,
+            0x0001_0000,
+            false,
+            Some(large_req.len()),
+            first,
+        );
+        let io = TestIo::message(chunk.clone());
+        let rsp = handle_chunk_send(
+            &mut state,
+            &mut sessions,
+            &pal,
+            &io,
+            &vdm,
+            &chunk,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            rsp[..8],
+            [
+                SpdmVersion::V14.to_u8(),
+                ReqRespCode::CHUNK_SEND_ACK.0,
+                CHUNK_ACK_ATTR_EARLY_ERROR,
+                9,
+                0,
+                0,
+                1,
+                0
+            ]
+        );
+        assert!(!state.large_msg_ctx.request_in_progress());
     }
 
     #[test]

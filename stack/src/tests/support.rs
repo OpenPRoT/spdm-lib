@@ -19,7 +19,7 @@ extern crate std;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use spdm_codec::{
-    AsymAlgos, CapFlags, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkResponseBody, HashAlgos,
+    AsymAlgos, CapFlags, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSenderBody, HashAlgos,
     ReqRespCode, SpdmMsgHdrPdu, SpdmVersion, WireWriter, AES_256_GCM_TAG_SIZE,
     CHUNK_ATTR_LAST_CHUNK, LARGE_RESPONSE_SIZE_FIELD_SIZE, SECURED_MSG_HDR_SIZE,
 };
@@ -797,14 +797,33 @@ pub fn chunk_send_request(
     large_msg_size: Option<usize>,
     chunk: &[u8],
 ) -> Vec<u8> {
+    chunk_send_request_v(
+        SpdmVersion::V12,
+        handle,
+        u32::from(seq),
+        last_chunk,
+        large_msg_size,
+        chunk,
+    )
+}
+
+/// CHUNK_SEND for `version` with a raw 4-byte ChunkSeqNo field. Versions 1.3 and
+/// lower treat the upper 16 bits as reserved, so a large `seq` builds a bad one.
+pub fn chunk_send_request_v(
+    version: SpdmVersion,
+    handle: u8,
+    seq: u32,
+    last_chunk: bool,
+    large_msg_size: Option<usize>,
+    chunk: &[u8],
+) -> Vec<u8> {
     let mut req = vec![
-        SpdmVersion::V12.to_u8(),
+        version.to_u8(),
         ReqRespCode::CHUNK_SEND.0,
         if last_chunk { CHUNK_ATTR_LAST_CHUNK } else { 0 },
         handle,
     ];
     req.extend_from_slice(&seq.to_le_bytes());
-    req.extend_from_slice(&0u16.to_le_bytes());
     req.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
     if let Some(size) = large_msg_size {
         req.extend_from_slice(&(size as u32).to_le_bytes());
@@ -935,10 +954,10 @@ pub fn drain_chunked_response(
             .map_err(|_| crate::error::SPDM_INVALID_REQUEST)?;
         assert_eq!(hdr.code, ReqRespCode::CHUNK_RESPONSE);
 
-        let (body, chunk_data) = ChunkResponseBody::ref_from_prefix(rest)
+        let (body, chunk_data) = ChunkSenderBody::ref_from_prefix(rest)
             .map_err(|_| crate::error::SPDM_INVALID_REQUEST)?;
         assert_eq!(body.handle, handle);
-        assert_eq!(body.chunk_seq_num.get(), chunk_seq_num);
+        assert_eq!(body.seq_num(state.version), Some(u32::from(chunk_seq_num)));
 
         let payload = if chunk_seq_num == 0 {
             // First chunk is prepended with large_response_size

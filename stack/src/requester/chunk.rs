@@ -20,11 +20,18 @@
 //!
 //! The reassembled bytes are the response exactly as if it had arrived whole;
 //! the `ERROR` and chunk messages never enter a transcript.
+//!
+//! The other direction (DSP0274 §10.27.1) is [`send_large_request`]: a request
+//! larger than the Responder's `DataTransferSize` goes out as `CHUNK_SEND`s,
+//! each answered by `CHUNK_SEND_ACK`; the last ack carries the response.
+//!
+//! [`send_large_request`]: SpdmRequester::send_large_request
 
 use crate::error::SPDM_LARGE_RESPONSE;
 use spdm_codec::{
-    ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkResponseBody, ReqRespCode, SpdmMsgHdrPdu,
-    SpdmVersion, CHUNK_ATTR_LAST_CHUNK, LARGE_RESPONSE_SIZE_FIELD_SIZE,
+    CapFlags, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSendAckBodyV13, ChunkSendAckBodyV14,
+    ChunkSenderBody, ReqRespCode, SpdmMsgHdrPdu, SpdmVersion, WireWriter,
+    CHUNK_ACK_ATTR_EARLY_ERROR, CHUNK_ATTR_LAST_CHUNK, LARGE_RESPONSE_SIZE_FIELD_SIZE,
 };
 use spdm_errors::{codes::INVARIANT, PalResult};
 use spdm_traits::{SpdmPalHash, SpdmPalRng};
@@ -86,11 +93,8 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
                 return Err(INVARIANT);
             }
             let (fixed, mut data) =
-                ChunkResponseBody::ref_from_prefix(body).map_err(|_| INVARIANT)?;
-            if fixed.handle != handle
-                || u32::from(fixed.chunk_seq_num.get()) != seq
-                || fixed.reserved.get() != 0
-            {
+                ChunkSenderBody::ref_from_prefix(body).map_err(|_| INVARIANT)?;
+            if fixed.handle != handle || fixed.seq_num(version) != Some(seq) {
                 return Err(INVARIANT);
             }
             if seq == 0 {
@@ -129,6 +133,139 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             seq = seq.checked_add(1).ok_or(INVARIANT)?;
         }
     }
+
+    /// Sends `msg`, a complete SPDM request larger than the Responder's
+    /// `DataTransferSize`, as `CHUNK_SEND`s and returns the length of the
+    /// response written to `out`. Call it after [`negotiate`](Self::negotiate).
+    ///
+    /// The response is whatever the Responder returned: the reply to the large
+    /// request from the last `CHUNK_SEND_ACK`, an `ERROR` carried by an
+    /// early-error ack that ends the transfer, or an `ERROR` sent in place of
+    /// an ack. An `ERROR(LargeResponse)` after the last chunk is followed
+    /// through `CHUNK_GET`. Fails if either side did not negotiate CHUNK, if
+    /// `msg` fits in one message (send it directly), or if the Responder
+    /// misbehaves (wrong handle or sequence, malformed ack).
+    pub fn send_large_request(&mut self, msg: &[u8], out: &mut [u8]) -> PalResult<usize> {
+        let version = self.version;
+        let peer_limit = usize::try_from(self.peer_data_transfer_size).map_err(|_| INVARIANT)?;
+        if !(self.config.flags.contains(CapFlags::CHUNK)
+            && self.peer_flags.contains(CapFlags::CHUNK))
+            || msg.len() <= peer_limit
+        {
+            return Err(INVARIANT);
+        }
+        let total = u32::try_from(msg.len()).map_err(|_| INVARIANT)?;
+        // A chunk is built in `self.buf`, so it can be no larger than that.
+        let frame_limit = peer_limit.min(self.buf.len());
+        let handle = self.chunk_handle;
+        self.chunk_handle = handle.wrapping_add(1);
+
+        let mut seq: u32 = 0;
+        let mut sent = 0usize;
+        loop {
+            // Chunk 0 also carries LargeMessageSize.
+            let overhead = SpdmMsgHdrPdu::SIZE
+                + ChunkSenderBody::SIZE
+                + if seq == 0 {
+                    LARGE_RESPONSE_SIZE_FIELD_SIZE
+                } else {
+                    0
+                };
+            let remaining = msg.len().checked_sub(sent).ok_or(INVARIANT)?;
+            let n = remaining.min(frame_limit.checked_sub(overhead).ok_or(INVARIANT)?);
+            // A zero-length chunk would never make progress.
+            if n == 0 {
+                return Err(INVARIANT);
+            }
+            let end = sent.checked_add(n).ok_or(INVARIANT)?;
+            let last = n == remaining;
+            // Versions before 1.4 have a 16-bit sequence number.
+            if version < SpdmVersion::V14 && seq > u32::from(u16::MAX) {
+                return Err(INVARIANT);
+            }
+
+            let mut w = WireWriter::new(&mut self.buf);
+            w.write(&SpdmMsgHdrPdu::new(version, ReqRespCode::CHUNK_SEND))
+                .map_err(|_| INVARIANT)?;
+            w.write(&ChunkSenderBody {
+                chunk_sender_attr: if last { CHUNK_ATTR_LAST_CHUNK } else { 0 },
+                handle,
+                chunk_seq_num: U32::new(seq),
+                chunk_size: U32::new(u32::try_from(n).map_err(|_| INVARIANT)?),
+            })
+            .map_err(|_| INVARIANT)?;
+            if seq == 0 {
+                w.write(&U32::new(total)).map_err(|_| INVARIANT)?;
+            }
+            w.write_bytes(msg.get(sent..end).ok_or(INVARIANT)?)
+                .map_err(|_| INVARIANT)?;
+            let len = w.position();
+            self.transport.send(self.buf.get(..len).ok_or(INVARIANT)?)?;
+
+            let n_rx = self.transport.recv(&mut self.buf)?;
+            let reply = self.buf.get(..n_rx).ok_or(INVARIANT)?;
+            if let Some(large) = large_response_handle(reply) {
+                // The ack to the last chunk would not fit: pull it instead.
+                if !last {
+                    return Err(INVARIANT);
+                }
+                return self.fetch_large_response(large, out);
+            }
+            let (hdr, body) = SpdmMsgHdrPdu::ref_from_prefix(reply).map_err(|_| INVARIANT)?;
+            if hdr.version != version.to_u8() {
+                return Err(INVARIANT);
+            }
+            if hdr.code == ReqRespCode::ERROR {
+                // The Responder refused the transfer; its ERROR is the answer.
+                return copy_out(reply, out);
+            }
+            if hdr.code != ReqRespCode::CHUNK_SEND_ACK {
+                return Err(INVARIANT);
+            }
+            let (attr, ack_handle, ack_seq, rest) = if version >= SpdmVersion::V14 {
+                let (a, r) = ChunkSendAckBodyV14::ref_from_prefix(body).map_err(|_| INVARIANT)?;
+                (a.chunk_receiver_attr, a.handle, a.chunk_seq_num.get(), r)
+            } else {
+                let (a, r) = ChunkSendAckBodyV13::ref_from_prefix(body).map_err(|_| INVARIANT)?;
+                (
+                    a.chunk_receiver_attr,
+                    a.handle,
+                    u32::from(a.chunk_seq_num.get()),
+                    r,
+                )
+            };
+            if ack_handle != handle || ack_seq != seq || attr & !CHUNK_ACK_ATTR_EARLY_ERROR != 0 {
+                return Err(INVARIANT);
+            }
+            if attr & CHUNK_ACK_ATTR_EARLY_ERROR != 0 {
+                // Stop sending; the ack carries the ERROR that ended the transfer.
+                let (err, _) = SpdmMsgHdrPdu::ref_from_prefix(rest).map_err(|_| INVARIANT)?;
+                return if err.code == ReqRespCode::ERROR {
+                    copy_out(rest, out)
+                } else {
+                    Err(INVARIANT)
+                };
+            }
+            if last {
+                // ResponseToLargeRequest must be present on the last ack.
+                return if rest.is_empty() {
+                    Err(INVARIANT)
+                } else {
+                    copy_out(rest, out)
+                };
+            }
+            sent = end;
+            seq = seq.checked_add(1).ok_or(INVARIANT)?;
+        }
+    }
+}
+
+/// Copies `msg` to the start of `out` and returns its length.
+fn copy_out(msg: &[u8], out: &mut [u8]) -> PalResult<usize> {
+    out.get_mut(..msg.len())
+        .ok_or(INVARIANT)?
+        .copy_from_slice(msg);
+    Ok(msg.len())
 }
 
 #[cfg(test)]
@@ -147,8 +284,7 @@ mod tests {
         let mut m = alloc::vec![VERSION.to_u8(), ReqRespCode::CHUNK_RESPONSE.0];
         m.push(u8::from(last));
         m.push(handle);
-        m.extend_from_slice(&seq.to_le_bytes());
-        m.extend_from_slice(&[0, 0]);
+        m.extend_from_slice(&u32::from(seq).to_le_bytes());
         m.extend_from_slice(&(data.len() as u32).to_le_bytes());
         if let Some(t) = total {
             m.extend_from_slice(&t.to_le_bytes());
@@ -262,5 +398,288 @@ mod tests {
         assert_eq!(large_response_handle(&[0x14, 0x7F, 0x0F, 0x00]), None);
         assert_eq!(large_response_handle(&[0x14, 0x03, 0x0F, 0x00, 0x07]), None);
         assert_eq!(large_response_handle(&[]), None);
+    }
+
+    // ---- send_large_request ------------------------------------------------
+
+    const HDR: usize = SpdmMsgHdrPdu::SIZE;
+    const BODY: usize = ChunkSenderBody::SIZE;
+    const LMS: usize = LARGE_RESPONSE_SIZE_FIELD_SIZE;
+
+    fn sender(
+        replies: Vec<Vec<u8>>,
+        version: SpdmVersion,
+        dts: usize,
+    ) -> SpdmRequester<Script, NoHash, NoRng, NoVerify> {
+        let mut r = scripted_requester(replies, version);
+        r.peer_flags = CapFlags::CHUNK;
+        r.peer_data_transfer_size = u32::try_from(dts).unwrap();
+        r
+    }
+
+    /// A message of `len` distinct-ish bytes.
+    fn message(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// How many CHUNK_SENDs a `len`-byte message needs at `dts`.
+    fn chunks_needed(len: usize, dts: usize) -> usize {
+        let first = dts - (HDR + BODY + LMS);
+        let next = dts - (HDR + BODY);
+        1 + len.saturating_sub(first).div_ceil(next)
+    }
+
+    fn ack(version: SpdmVersion, attr: u8, handle: u8, seq: u32, resp: &[u8]) -> Vec<u8> {
+        let mut m = alloc::vec![version.to_u8(), ReqRespCode::CHUNK_SEND_ACK.0, attr, handle];
+        if version >= SpdmVersion::V14 {
+            m.extend_from_slice(&seq.to_le_bytes());
+        } else {
+            m.extend_from_slice(&u16::try_from(seq).unwrap().to_le_bytes());
+        }
+        m.extend_from_slice(resp);
+        m
+    }
+
+    fn error_msg(version: SpdmVersion, code: u8) -> Vec<u8> {
+        alloc::vec![version.to_u8(), ReqRespCode::ERROR.0, code, 0]
+    }
+
+    /// Acks for chunks `0..count`, the last carrying `resp`.
+    fn acks(version: SpdmVersion, handle: u8, count: usize, resp: &[u8]) -> Vec<Vec<u8>> {
+        (0..count)
+            .map(|i| {
+                let seq = u32::try_from(i).unwrap();
+                let body = if i + 1 == count { resp } else { &[] };
+                ack(version, 0, handle, seq, body)
+            })
+            .collect()
+    }
+
+    /// Checks `sent` is a well-formed CHUNK_SEND sequence for `msg` and returns its handle.
+    fn check_sent(sent: &[Vec<u8>], version: SpdmVersion, msg: &[u8], dts: usize) -> u8 {
+        let mut payload = Vec::new();
+        let mut handle = None;
+        for (i, frame) in sent.iter().enumerate() {
+            let (hdr, body) = SpdmMsgHdrPdu::ref_from_prefix(frame).unwrap();
+            assert_eq!(hdr.code, ReqRespCode::CHUNK_SEND);
+            assert_eq!(hdr.version, version.to_u8());
+            let (b, rest) = ChunkSenderBody::ref_from_prefix(body).unwrap();
+            assert_eq!(*handle.get_or_insert(b.handle), b.handle);
+            assert_eq!(b.seq_num(version), Some(u32::try_from(i).unwrap()));
+            let data = if i == 0 {
+                let (total, data) = U32::ref_from_prefix(rest).unwrap();
+                assert_eq!(total.get() as usize, msg.len());
+                data
+            } else {
+                rest
+            };
+            assert_eq!(data.len(), b.chunk_size.get() as usize);
+            let last = i + 1 == sent.len();
+            assert_eq!(b.chunk_sender_attr & CHUNK_ATTR_LAST_CHUNK != 0, last);
+            // The peer's DataTransferSize bounds every frame, and only the
+            // last may be short.
+            assert!(frame.len() <= dts);
+            assert!(last || frame.len() == dts);
+            payload.extend_from_slice(data);
+        }
+        assert_eq!(payload, msg);
+        handle.unwrap()
+    }
+
+    #[test]
+    fn sends_a_multi_chunk_request_and_returns_the_final_response() {
+        const DTS: usize = 64;
+        let msg = message(DTS * 3 + 5);
+        let resp = [0xAB, 0xCD, 0xEF];
+        for version in [SpdmVersion::V12, SpdmVersion::V13, SpdmVersion::V14] {
+            let count = chunks_needed(msg.len(), DTS);
+            assert!(count > 2);
+            let mut r = sender(acks(version, 0, count, &resp), version, DTS);
+            let mut out = [0u8; 16];
+            assert_eq!(r.send_large_request(&msg, &mut out), Ok(resp.len()));
+            assert_eq!(out[..resp.len()], resp);
+            let sent = r.into_transport().sent;
+            assert_eq!(sent.len(), count);
+            check_sent(&sent, version, &msg, DTS);
+        }
+    }
+
+    #[test]
+    fn chunks_only_above_the_peers_data_transfer_size() {
+        const DTS: usize = 64;
+        let mut out = [0u8; 8];
+        // Fits whole: not a large request.
+        let mut r = sender(alloc::vec![], SpdmVersion::V14, DTS);
+        assert!(r.send_large_request(&message(DTS), &mut out).is_err());
+        assert!(r.into_transport().sent.is_empty());
+        // One byte more needs two chunks.
+        let msg = message(DTS + 1);
+        let mut r = sender(acks(SpdmVersion::V14, 0, 2, &[1]), SpdmVersion::V14, DTS);
+        assert_eq!(r.send_large_request(&msg, &mut out), Ok(1));
+        let sent = r.into_transport().sent;
+        assert_eq!(sent.len(), 2);
+        check_sent(&sent, SpdmVersion::V14, &msg, DTS);
+    }
+
+    #[test]
+    fn needs_chunk_negotiated_on_both_sides() {
+        const DTS: usize = 64;
+        let msg = message(DTS + 1);
+        let mut out = [0u8; 8];
+        let mut r = sender(acks(SpdmVersion::V14, 0, 2, &[1]), SpdmVersion::V14, DTS);
+        r.peer_flags = CapFlags::EMPTY;
+        assert!(r.send_large_request(&msg, &mut out).is_err());
+        let mut r = sender(acks(SpdmVersion::V14, 0, 2, &[1]), SpdmVersion::V14, DTS);
+        r.config.flags = CapFlags::EMPTY;
+        assert!(r.send_large_request(&msg, &mut out).is_err());
+        assert!(r.into_transport().sent.is_empty());
+    }
+
+    #[test]
+    fn a_transfer_size_too_small_for_chunk_framing_fails() {
+        let mut r = sender(alloc::vec![], SpdmVersion::V14, HDR + BODY);
+        let mut out = [0u8; 8];
+        assert!(r.send_large_request(&message(64), &mut out).is_err());
+        assert!(r.into_transport().sent.is_empty());
+    }
+
+    #[test]
+    fn handle_changes_for_each_transfer() {
+        const DTS: usize = 64;
+        let msg = message(DTS + 1);
+        let v = SpdmVersion::V14;
+        let mut r = sender(acks(v, 0, 2, &[1]), v, DTS);
+        let mut out = [0u8; 8];
+        r.send_large_request(&msg, &mut out).unwrap();
+        r.transport.replies = acks(v, 1, 2, &[1]).into();
+        r.transport.sent.clear();
+        r.send_large_request(&msg, &mut out).unwrap();
+        assert_eq!(check_sent(&r.transport.sent, v, &msg, DTS), 1);
+    }
+
+    #[test]
+    fn an_early_error_ack_ends_the_transfer_and_returns_its_error() {
+        const DTS: usize = 64;
+        let v = SpdmVersion::V14;
+        let msg = message(DTS * 3);
+        let err = error_msg(v, 0x01);
+        let mut r = sender(
+            alloc::vec![ack(v, CHUNK_ACK_ATTR_EARLY_ERROR, 0, 0, &err)],
+            v,
+            DTS,
+        );
+        let mut out = [0u8; 16];
+        assert_eq!(r.send_large_request(&msg, &mut out), Ok(err.len()));
+        assert_eq!(out[..err.len()], err);
+        // No further chunks after the early error.
+        assert_eq!(r.into_transport().sent.len(), 1);
+    }
+
+    #[test]
+    fn an_error_in_place_of_an_ack_is_the_response() {
+        const DTS: usize = 64;
+        let v = SpdmVersion::V13;
+        let err = error_msg(v, 0x04);
+        let mut r = sender(alloc::vec![err.clone()], v, DTS);
+        let mut out = [0u8; 16];
+        assert_eq!(
+            r.send_large_request(&message(DTS * 2), &mut out),
+            Ok(err.len())
+        );
+        assert_eq!(out[..err.len()], err);
+    }
+
+    #[test]
+    fn a_large_response_after_the_last_chunk_is_fetched_with_chunk_get() {
+        const DTS: usize = 64;
+        let v = SpdmVersion::V14;
+        let msg = message(DTS + 1);
+        let large = [
+            v.to_u8(),
+            ReqRespCode::ERROR.0,
+            SPDM_LARGE_RESPONSE.spec_byte(),
+            0,
+            9,
+        ];
+        let mut replies = acks(v, 0, 2, &[]);
+        replies.truncate(1);
+        replies.push(large.to_vec());
+        replies.push(chunk(9, 0, true, Some(3), &[7, 8, 9]));
+        let mut r = sender(replies, v, DTS);
+        let mut out = [0u8; 8];
+        assert_eq!(r.send_large_request(&msg, &mut out), Ok(3));
+        assert_eq!(out[..3], [7, 8, 9]);
+        let sent = r.into_transport().sent;
+        assert_eq!(sent[2][1], ReqRespCode::CHUNK_GET.0);
+    }
+
+    #[test]
+    fn rejects_a_misbehaving_responder() {
+        const DTS: usize = 64;
+        let v = SpdmVersion::V14;
+        let msg = message(DTS * 2);
+        let count = chunks_needed(msg.len(), DTS);
+        // Every case is an otherwise-valid transfer with one defect, so the
+        // only way to fail is to catch it: were the check removed, the
+        // transfer would complete.
+        let valid = acks(v, 0, count, &[1]);
+        let with_first = |first: Vec<u8>| {
+            let mut r = valid.clone();
+            r[0] = first;
+            r
+        };
+        let large = [
+            v.to_u8(),
+            ReqRespCode::ERROR.0,
+            SPDM_LARGE_RESPONSE.spec_byte(),
+            0,
+            9,
+        ];
+        let mut wrong_version = valid[0].clone();
+        wrong_version[0] = SpdmVersion::V13.to_u8();
+        let mut wrong_code = valid[0].clone();
+        wrong_code[1] = ReqRespCode::CHUNK_RESPONSE.0;
+        let mut large_mid_transfer = valid.clone();
+        large_mid_transfer.insert(0, chunk(9, 0, true, Some(1), &[7]));
+        large_mid_transfer.insert(0, large.to_vec());
+        let mut last_without_response = valid.clone();
+        last_without_response[count - 1] = ack(v, 0, 0, u32::try_from(count - 1).unwrap(), &[]);
+        let mut wrong_last_seq = valid.clone();
+        wrong_last_seq[count - 1] = ack(v, 0, 0, 0, &[1]);
+        let cases = [
+            ("wrong handle", with_first(ack(v, 0, 1, 0, &[]))),
+            ("wrong sequence number", with_first(ack(v, 0, 0, 1, &[]))),
+            ("wrong sequence number on the last ack", wrong_last_seq),
+            (
+                "reserved attribute bit",
+                with_first(ack(v, 0x02, 0, 0, &[])),
+            ),
+            ("wrong version", with_first(wrong_version)),
+            ("wrong code", with_first(wrong_code)),
+            (
+                "early-error ack without an ERROR",
+                with_first(ack(v, CHUNK_ACK_ATTR_EARLY_ERROR, 0, 0, &[1, 2, 3, 4])),
+            ),
+            ("LargeResponse before the last chunk", large_mid_transfer),
+            ("last ack without a response", last_without_response),
+        ];
+        for (name, replies) in cases {
+            let mut r = sender(replies, v, DTS);
+            let mut out = [0u8; 16];
+            assert!(r.send_large_request(&msg, &mut out).is_err(), "{name}");
+        }
+        // The unmodified script completes, so the cases above fail only on their defect.
+        let mut r = sender(valid, v, DTS);
+        let mut out = [0u8; 16];
+        assert_eq!(r.send_large_request(&msg, &mut out), Ok(1));
+    }
+
+    #[test]
+    fn a_response_larger_than_out_is_an_error() {
+        const DTS: usize = 64;
+        let v = SpdmVersion::V14;
+        let mut r = sender(acks(v, 0, 2, &[1, 2, 3, 4]), v, DTS);
+        let mut out = [0u8; 2];
+        assert!(r.send_large_request(&message(DTS + 1), &mut out).is_err());
     }
 }
