@@ -68,6 +68,8 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             return Err(INVARIANT);
         }
         let caps = CapabilitiesBody::parse(body).map_err(|_| INVARIANT)?;
+        self.peer_flags = caps.flags;
+        self.peer_data_transfer_size = caps.data_transfer_size.get();
         let result = (
             version,
             caps.flags,

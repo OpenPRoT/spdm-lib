@@ -155,7 +155,7 @@ fn plaintext_chunked_set_certificate_can_stream_beyond_8k_buffer() {
     let mut seq = 0u16;
     while offset < large_req.len() {
         let overhead = SpdmMsgHdrPdu::SIZE
-            + spdm_codec::ChunkSendReqBody::SIZE
+            + spdm_codec::ChunkSenderBody::SIZE
             + usize::from(seq == 0) * spdm_codec::LARGE_RESPONSE_SIZE_FIELD_SIZE;
         let end = (offset + pal.mtu() - overhead).min(large_req.len());
         let last = end == large_req.len();

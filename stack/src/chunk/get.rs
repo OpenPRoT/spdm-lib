@@ -15,12 +15,11 @@
 //! CHUNK_GET large-response transfer.
 
 use spdm_codec::{
-    ChunkGetReqBody, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkResponseBody, ReqRespCode,
-    SpdmMsgHdrPdu, SpdmVersion, WireWriter, CHUNK_ATTR_LAST_CHUNK, CHUNK_RESPONSE_FIXED_BODY_SIZE,
-    LARGE_RESPONSE_SIZE_FIELD_SIZE,
+    ChunkGetReqBody, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSenderBody, ReqRespCode,
+    SpdmMsgHdrPdu, SpdmVersion, WireWriter, CHUNK_ATTR_LAST_CHUNK, LARGE_RESPONSE_SIZE_FIELD_SIZE,
 };
 use spdm_traits::{PalBytes, SpdmPal, SpdmPalAlloc, SpdmPalIoTransport};
-use zerocopy::{little_endian::U16, little_endian::U32, FromBytes};
+use zerocopy::{little_endian::U32, FromBytes};
 
 use crate::build::alloc_padded;
 use crate::error::{
@@ -87,7 +86,7 @@ pub(crate) fn handle_chunk_get<'a, Pal: SpdmPal>(
     };
     let max_chunk_size = state
         .effective_data_transfer_size(pal)
-        .saturating_sub(SpdmMsgHdrPdu::SIZE + CHUNK_RESPONSE_FIXED_BODY_SIZE + extra);
+        .saturating_sub(SpdmMsgHdrPdu::SIZE + ChunkSenderBody::SIZE + extra);
     let bytes_sent = active_rsp.bytes_sent;
     if max_chunk_size == 0 || bytes_sent >= large_response_size {
         return Err(SPDM_INVALID_REQUEST);
@@ -97,7 +96,7 @@ pub(crate) fn handle_chunk_get<'a, Pal: SpdmPal>(
     let chunk_size = remaining.min(max_chunk_size);
     let last_chunk = chunk_size == remaining;
     let head = pal.header_size();
-    let raw_len = head + SpdmMsgHdrPdu::SIZE + CHUNK_RESPONSE_FIXED_BODY_SIZE + extra + chunk_size;
+    let raw_len = head + SpdmMsgHdrPdu::SIZE + ChunkSenderBody::SIZE + extra + chunk_size;
     let mut rsp = alloc_padded(pal, io, raw_len)?;
 
     {
@@ -106,11 +105,10 @@ pub(crate) fn handle_chunk_get<'a, Pal: SpdmPal>(
             state.version,
             ReqRespCode::CHUNK_RESPONSE,
         ))?;
-        w.write(&ChunkResponseBody {
+        w.write(&ChunkSenderBody {
             chunk_sender_attr: if last_chunk { CHUNK_ATTR_LAST_CHUNK } else { 0 },
             handle,
-            chunk_seq_num: U16::new(seq_num),
-            reserved: U16::new(0),
+            chunk_seq_num: U32::new(u32::from(seq_num)),
             chunk_size: U32::new(chunk_size as u32),
         })?;
         if seq_num == 0 {

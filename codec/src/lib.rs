@@ -55,9 +55,9 @@ pub use certificate::{
 };
 pub use challenge::{ChallengeAuthRsp, ChallengeReq, ChallengeReqBody, ParsedChallengeAuth};
 pub use chunk::{
-    ChunkGetReqBody, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkResponseBody,
-    ChunkSendAckBodyV13, ChunkSendAckBodyV14, ChunkSendReqBody, CHUNK_ACK_ATTR_EARLY_ERROR,
-    CHUNK_ATTR_LAST_CHUNK, CHUNK_RESPONSE_FIXED_BODY_SIZE, LARGE_RESPONSE_SIZE_FIELD_SIZE,
+    ChunkGetReqBody, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSendAckBodyV13,
+    ChunkSendAckBodyV14, ChunkSenderBody, CHUNK_ACK_ATTR_EARLY_ERROR, CHUNK_ATTR_LAST_CHUNK,
+    LARGE_RESPONSE_SIZE_FIELD_SIZE,
 };
 pub use digests::{DigestsRsp, DigestsRspBody, GetDigestsReqBody, ParsedDigestsRsp};
 pub use end_session::{EndSessionAck, EndSessionReqBody};

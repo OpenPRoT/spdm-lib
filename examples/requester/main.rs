@@ -18,15 +18,18 @@
 //! framing (SOCKET_TRANSPORT_TYPE_NONE), performs the spdm-emu client-hello
 //! handshake, then drives the VCA flow (GET_VERSION / GET_CAPABILITIES /
 //! NEGOTIATE_ALGORITHMS) via `spdm_stack::requester::SpdmRequester` and prints
-//! the negotiated parameters.
+//! the negotiated parameters. With `--large-request <BYTES>` it then sends a
+//! VENDOR_DEFINED request of that size, which goes out as CHUNK_SEND when it
+//! exceeds the Responder's DataTransferSize.
 
 use std::env;
 use std::io::{Read, Write};
+use std::mem::size_of;
 use std::net::TcpStream;
 
 mod pal;
 
-use spdm_codec::SpdmVersion;
+use spdm_codec::{ReqRespCode, SpdmVersion, VendorDefinedReqPdu};
 use spdm_errors::{codes::INVARIANT, PalResult};
 use spdm_stack::requester::{RequesterConfig, RequesterTransport, SpdmRequester};
 
@@ -125,6 +128,10 @@ fn spdm_name(msg: &[u8]) -> String {
         0x7F => "ERROR",
         0x86 => "CHUNK_GET",
         0x06 => "CHUNK_RESPONSE",
+        0x85 => "CHUNK_SEND",
+        0x05 => "CHUNK_SEND_ACK",
+        0xFE => "VENDOR_DEFINED_REQUEST",
+        0x7E => "VENDOR_DEFINED_RESPONSE",
         _ => "UNKNOWN",
     };
     format!("{name} (v1.{}, {} bytes)", msg[0] & 0x0f, msg.len())
@@ -133,6 +140,7 @@ fn spdm_name(msg: &[u8]) -> String {
 fn main() {
     let Args {
         port,
+        large_request,
         trust_anchors,
     } = parse_args();
     let addr = ("127.0.0.1", port);
@@ -194,8 +202,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let _ = n;
-
     // Attestation: DIGESTS → CERTIFICATE → CHALLENGE → MEASUREMENTS, with cert
     // chain validation and signature verification.
     match requester.attest(0) {
@@ -210,10 +216,54 @@ fn main() {
             std::process::exit(1);
         }
     }
+
+    if let Some(total) = large_request {
+        let Some(msg) = vendor_defined_request(n.version, total) else {
+            eprintln!("[req] --large-request {total} is too small or too large for a request");
+            std::process::exit(1);
+        };
+        if total <= n.peer_data_transfer_size as usize {
+            eprintln!(
+                "[req] --large-request {total} fits the peer's DataTransferSize ({}); \
+                 use more bytes to force CHUNK_SEND",
+                n.peer_data_transfer_size
+            );
+            std::process::exit(1);
+        }
+        let mut rsp = [0u8; 16 * 1024];
+        match requester.send_large_request(&msg, &mut rsp) {
+            Ok(len) => {
+                println!(
+                    "[req] large request: {total} bytes sent; response {}",
+                    spdm_name(&rsp[..len])
+                );
+                println!("[req] response bytes: {:02x?}", &rsp[..len.min(16)]);
+            }
+            Err(e) => {
+                eprintln!("[req] large request failed: {e:08x}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// A VENDOR_DEFINED_REQUEST of exactly `total` bytes (DMTF standard ID, no
+/// vendor ID, filler payload), or `None` if `total` cannot hold the framing or
+/// the payload length does not fit its 16-bit field.
+fn vendor_defined_request(version: SpdmVersion, total: usize) -> Option<Vec<u8>> {
+    let mut msg = vec![version.to_u8(), ReqRespCode::VENDOR_DEFINED_REQUEST.0];
+    // Param1, Param2, StandardID = 0 (DMTF), VendorIDLen = 0.
+    msg.extend_from_slice(&[0u8; VendorDefinedReqPdu::SIZE]);
+    let payload_len = total.checked_sub(msg.len() + size_of::<u16>())?;
+    msg.extend_from_slice(&u16::try_from(payload_len).ok()?.to_le_bytes());
+    msg.resize(total, 0xA5);
+    Some(msg)
 }
 
 struct Args {
     port: u16,
+    /// Send a VENDOR_DEFINED request of this many bytes after attestation.
+    large_request: Option<usize>,
     /// DER root certificates to trust; the demo roots when none are given.
     trust_anchors: Vec<Vec<u8>>,
 }
@@ -221,6 +271,7 @@ struct Args {
 fn parse_args() -> Args {
     let mut port = DEFAULT_PORT;
     let mut trust_anchors = Vec::new();
+    let mut large_request = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -231,6 +282,13 @@ fn parse_args() -> Args {
                     std::process::exit(1);
                 });
             }
+            "--large-request" => {
+                let v = args.next().unwrap_or_default();
+                large_request = Some(v.parse().unwrap_or_else(|_| {
+                    eprintln!("[req] invalid --large-request size: {v}");
+                    std::process::exit(1);
+                }));
+            }
             "--root" => {
                 let path = args.next().unwrap_or_default();
                 trust_anchors.push(std::fs::read(&path).unwrap_or_else(|e| {
@@ -240,8 +298,11 @@ fn parse_args() -> Args {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: poc-requester [--port <PORT>] [--root <ROOT.der>]...\n  \
+                    "usage: poc-requester [--port <PORT>] [--root <ROOT.der>]... \
+                     [--large-request <BYTES>]\n  \
                      --port  default {DEFAULT_PORT}\n  \
+                     --large-request  after attestation, send a VENDOR_DEFINED request of\n          \
+                     this many bytes (more than the peer's DataTransferSize, to force CHUNK_SEND)\n  \
                      --root  trust this DER root certificate (repeatable); replaces the\n          \
                      built-in demo roots, which only the poc-responder uses"
                 );
@@ -258,6 +319,7 @@ fn parse_args() -> Args {
     }
     Args {
         port,
+        large_request,
         trust_anchors,
     }
 }

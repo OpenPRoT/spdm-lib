@@ -104,3 +104,23 @@ pub(crate) fn scripted_requester(
     r.version = version;
     r
 }
+
+/// A requester at `version` over `transport`, with a Responder that advertises
+/// CHUNK and `peer_data_transfer_size`.
+pub(crate) fn chunking_requester<T: RequesterTransport>(
+    transport: T,
+    version: SpdmVersion,
+    peer_data_transfer_size: u32,
+) -> SpdmRequester<T, NoHash, NoRng, NoVerify> {
+    let mut r = SpdmRequester::with_config(
+        transport,
+        NoHash,
+        NoRng,
+        NoVerify,
+        RequesterConfig::default(),
+    );
+    r.version = version;
+    r.peer_flags = spdm_codec::CapFlags::CHUNK;
+    r.peer_data_transfer_size = peer_data_transfer_size;
+    r
+}
