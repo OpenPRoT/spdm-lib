@@ -16,7 +16,7 @@
 
 use spdm_codec::{
     ChunkGetReqBody, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSenderBody, ReqRespCode,
-    SpdmMsgHdrPdu, SpdmVersion, WireWriter, CHUNK_ATTR_LAST_CHUNK, LARGE_RESPONSE_SIZE_FIELD_SIZE,
+    SpdmMsgHdrPdu, SpdmVersion, WireWriter, CHUNK_ATTR_LAST_CHUNK, LARGE_MESSAGE_SIZE_FIELD_SIZE,
 };
 use spdm_traits::{PalBytes, SpdmPal, SpdmPalAlloc, SpdmPalIoTransport};
 use zerocopy::{little_endian::U32, FromBytes};
@@ -80,7 +80,7 @@ pub(crate) fn handle_chunk_get<'a, Pal: SpdmPal>(
 
     let large_response_size = active_rsp.response_size;
     let extra = if seq_num == 0 {
-        LARGE_RESPONSE_SIZE_FIELD_SIZE
+        LARGE_MESSAGE_SIZE_FIELD_SIZE
     } else {
         0
     };

@@ -21,7 +21,7 @@ use core::ops::{Deref, DerefMut};
 use spdm_codec::{
     AsymAlgos, CapFlags, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSenderBody, HashAlgos,
     ReqRespCode, SpdmMsgHdrPdu, SpdmVersion, WireWriter, AES_256_GCM_TAG_SIZE,
-    CHUNK_ATTR_LAST_CHUNK, LARGE_RESPONSE_SIZE_FIELD_SIZE, SECURED_MSG_HDR_SIZE,
+    CHUNK_ATTR_LAST_CHUNK, LARGE_MESSAGE_SIZE_FIELD_SIZE, SECURED_MSG_HDR_SIZE,
 };
 use spdm_errors::{PalErrorCode, PalResult};
 use spdm_traits::{
@@ -961,8 +961,8 @@ pub fn drain_chunked_response(
 
         let payload = if chunk_seq_num == 0 {
             // First chunk is prepended with large_response_size
-            assert!(chunk_data.len() >= LARGE_RESPONSE_SIZE_FIELD_SIZE);
-            &chunk_data[LARGE_RESPONSE_SIZE_FIELD_SIZE..]
+            assert!(chunk_data.len() >= LARGE_MESSAGE_SIZE_FIELD_SIZE);
+            &chunk_data[LARGE_MESSAGE_SIZE_FIELD_SIZE..]
         } else {
             chunk_data
         };

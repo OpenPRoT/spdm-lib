@@ -122,5 +122,6 @@ pub(crate) fn chunking_requester<T: RequesterTransport>(
     r.version = version;
     r.peer_flags = spdm_codec::CapFlags::CHUNK;
     r.peer_data_transfer_size = peer_data_transfer_size;
+    r.peer_max_spdm_msg_size = u32::MAX;
     r
 }

@@ -57,7 +57,7 @@ pub use challenge::{ChallengeAuthRsp, ChallengeReq, ChallengeReqBody, ParsedChal
 pub use chunk::{
     ChunkGetReqBody, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSendAckBodyV13,
     ChunkSendAckBodyV14, ChunkSenderBody, CHUNK_ACK_ATTR_EARLY_ERROR, CHUNK_ATTR_LAST_CHUNK,
-    LARGE_RESPONSE_SIZE_FIELD_SIZE,
+    LARGE_MESSAGE_SIZE_FIELD_SIZE,
 };
 pub use digests::{DigestsRsp, DigestsRspBody, GetDigestsReqBody, ParsedDigestsRsp};
 pub use end_session::{EndSessionAck, EndSessionReqBody};

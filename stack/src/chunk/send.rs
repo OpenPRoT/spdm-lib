@@ -258,6 +258,8 @@ fn process_chunk_send<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
     let wire_seq_num = chunk_req.chunk_seq_num.get();
     let chunk_size = chunk_req.chunk_size.get() as usize;
     let last_chunk = (chunk_req.chunk_sender_attr & CHUNK_ATTR_LAST_CHUNK) != 0;
+    // TODO: SPDM 1.4 sequence numbers are 32-bit, but reassembly tracks 16.
+    // See: https://github.com/chipsalliance/caliptra-mcu-sw/issues/2165
     // Non-zero reserved bytes (SPDM 1.3 and lower) and reserved attribute bits
     // are an early error, as is a sequence number beyond the 16 bits reassembly
     // tracks. The ack still echoes what the peer sent.
@@ -1864,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn v13_nonzero_reserved_bytes_are_early_error() {
+    fn v12_nonzero_reserved_bytes_are_early_error() {
         let (pal, large_req) = v14_vdm_stream_pal_and_request();
         let mut state = chunking_state();
         let mut sessions = test_sessions();
