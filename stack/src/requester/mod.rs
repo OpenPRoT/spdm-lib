@@ -43,10 +43,19 @@ use spdm_codec::{
     AeadAlgos, AsymAlgos, CapFlags, DheAlgos, HashAlgos, KeyScheduleAlgos, MeasHashAlgos, MeasSpec,
     OtherParamSupport, PqcAsymAlgos, SpdmVersion,
 };
-use spdm_errors::PalResult;
+use spdm_errors::{domain, PalErrorCode, PalResult, SUBDOMAIN_LOCAL};
 use spdm_traits::{SpdmPalAsymAlgo, SpdmPalHash, SpdmPalIo, SpdmPalIoKind, SpdmPalRng};
 
 use crate::transcript::Transcript;
+
+/// The request needs CHUNK_SEND but one side did not negotiate CHUNK.
+pub const CHUNK_NOT_NEGOTIATED: PalErrorCode =
+    PalErrorCode::new(domain::SPDM, SUBDOMAIN_LOCAL, 0x0100);
+
+/// The request exceeds the Responder's `MaxSPDMmsgSize`, or needs more chunks
+/// than the negotiated version's sequence number can count.
+pub const REQUEST_TOO_LARGE: PalErrorCode =
+    PalErrorCode::new(domain::SPDM, SUBDOMAIN_LOCAL, 0x0101);
 
 /// Transport seam for a requester: send a fully-encoded SPDM request and read
 /// back the responder's SPDM response into `buf`, returning its length.
@@ -214,6 +223,9 @@ pub struct SpdmRequester<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V
     /// Responder `DataTransferSize` from CAPABILITIES; the largest message it
     /// accepts whole.
     peer_data_transfer_size: u32,
+    /// Responder `MaxSPDMmsgSize` from CAPABILITIES; the largest request it
+    /// accepts after reassembly.
+    peer_max_spdm_msg_size: u32,
     /// Handle for the next chunked (CHUNK_SEND) request.
     chunk_handle: u8,
 }
@@ -246,6 +258,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             transcript: Transcript::new(),
             peer_flags: CapFlags::EMPTY,
             peer_data_transfer_size: 0,
+            peer_max_spdm_msg_size: 0,
             chunk_handle: 0,
         }
     }
@@ -254,6 +267,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
     pub fn negotiate(&mut self) -> PalResult<Negotiated> {
         let versions = self.get_version()?;
         let (version, peer_flags, peer_dts, peer_max) = self.get_capabilities(&versions)?;
+        self.peer_max_spdm_msg_size = peer_max;
         let algs = self.negotiate_algorithms(version)?;
         Ok(Negotiated {
             version,

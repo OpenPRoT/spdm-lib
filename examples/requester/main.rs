@@ -231,13 +231,18 @@ fn main() {
             std::process::exit(1);
         }
         let mut rsp = [0u8; 16 * 1024];
-        match requester.send_large_request(&msg, &mut rsp) {
+        match requester.send_request(&msg, &mut rsp) {
             Ok(len) => {
                 println!(
                     "[req] large request: {total} bytes sent; response {}",
                     spdm_name(&rsp[..len])
                 );
                 println!("[req] response bytes: {:02x?}", &rsp[..len.min(16)]);
+                // A refused transfer comes back as an ERROR message, not an Err.
+                if rsp.get(1) == Some(&ReqRespCode::ERROR.0) {
+                    eprintln!("[req] large request rejected by the Responder");
+                    std::process::exit(1);
+                }
             }
             Err(e) => {
                 eprintln!("[req] large request failed: {e:08x}");

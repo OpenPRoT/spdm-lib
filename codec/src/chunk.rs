@@ -24,8 +24,9 @@ pub const CHUNK_ATTR_LAST_CHUNK: u8 = 0x01;
 /// CHUNK_SEND_ACK receiver attribute bit: an early error was detected.
 pub const CHUNK_ACK_ATTR_EARLY_ERROR: u8 = 0x01;
 
-/// Size of the LargeResponseSize field in the first CHUNK_RESPONSE.
-pub const LARGE_RESPONSE_SIZE_FIELD_SIZE: usize = 4;
+/// Size of the LargeMessageSize field in the first CHUNK_SEND, and of the
+/// LargeResponseSize field in the first CHUNK_RESPONSE.
+pub const LARGE_MESSAGE_SIZE_FIELD_SIZE: usize = 4;
 
 /// 10-byte body of both CHUNK_SEND and CHUNK_RESPONSE after the SPDM common
 /// header; the optional LargeMessageSize and the chunk data follow it.
@@ -183,7 +184,7 @@ mod tests {
         assert_eq!(ChunkSendAckBodyV14::SIZE, size_of::<ChunkSendAckBodyV14>());
         assert_eq!(ChunkGetReqBodyV13::SIZE, size_of::<ChunkGetReqBodyV13>());
         assert_eq!(ChunkGetReqBodyV14::SIZE, size_of::<ChunkGetReqBodyV14>());
-        assert_eq!(LARGE_RESPONSE_SIZE_FIELD_SIZE, size_of::<U32>());
+        assert_eq!(LARGE_MESSAGE_SIZE_FIELD_SIZE, size_of::<U32>());
         assert_eq!(CHUNK_ATTR_LAST_CHUNK, 0x01);
         assert_eq!(CHUNK_ACK_ATTR_EARLY_ERROR, 0x01);
     }
@@ -375,7 +376,7 @@ mod tests {
         ];
         assert_eq!(
             buf.len(),
-            ChunkSenderBody::SIZE + LARGE_RESPONSE_SIZE_FIELD_SIZE + 8 // chunk data
+            ChunkSenderBody::SIZE + LARGE_MESSAGE_SIZE_FIELD_SIZE + 8 // chunk data
         );
 
         let mut r = WireReader::new(&buf);
