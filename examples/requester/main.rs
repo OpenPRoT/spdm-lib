@@ -29,12 +29,18 @@ use std::net::TcpStream;
 
 mod pal;
 
-use spdm_codec::{ReqRespCode, SpdmVersion, VendorDefinedReqPdu};
+use spdm_codec::{ReqRespCode, SpdmMsgHdrPdu, SpdmVersion, VendorDefinedReqPdu};
 use spdm_errors::{codes::INVARIANT, PalResult};
 use spdm_stack::requester::{RequesterConfig, RequesterTransport, SpdmRequester};
 
 use pal::{demo_trust_anchors, HostHash, HostRng, HostVerifier};
 
+/// Request size for `--large-response`: well under any DataTransferSize.
+const SMALL_REQUEST_BYTES: usize = 64;
+/// Payload size poc-responder returns to an unchunked request.
+const LARGE_RESPONSE_BYTES: usize = 10_000;
+/// Size of the buffer a response is read into.
+const RESPONSE_BYTES: usize = 16 * 1024;
 const DEFAULT_PORT: u16 = 2323;
 
 /// SPDM versions this Requester negotiates, highest first.
@@ -141,6 +147,7 @@ fn main() {
     let Args {
         port,
         large_request,
+        large_response,
         trust_anchors,
     } = parse_args();
     let addr = ("127.0.0.1", port);
@@ -162,6 +169,9 @@ fn main() {
 
     let config = RequesterConfig {
         versions: SPDM_VERSIONS,
+        // A chunked response is reassembled into the caller's buffer, which is
+        // RESPONSE_BYTES, so that is the most the Responder may send.
+        max_spdm_msg_size: RESPONSE_BYTES as u32,
         ..RequesterConfig::default()
     };
     let mut requester = SpdmRequester::with_config(
@@ -230,17 +240,24 @@ fn main() {
             );
             std::process::exit(1);
         }
-        let mut rsp = [0u8; 16 * 1024];
+        let mut rsp = [0u8; RESPONSE_BYTES];
         match requester.send_request(&msg, &mut rsp) {
             Ok(len) => {
-                println!(
-                    "[req] large request: {total} bytes sent; response {}",
-                    spdm_name(&rsp[..len])
-                );
+                println!("[req] large request: response {}", spdm_name(&rsp[..len]));
                 println!("[req] response bytes: {:02x?}", &rsp[..len.min(16)]);
                 // A refused transfer comes back as an ERROR message, not an Err.
                 if rsp.get(1) == Some(&ReqRespCode::ERROR.0) {
                     eprintln!("[req] large request rejected by the Responder");
+                    std::process::exit(1);
+                }
+                println!("[req] large request: {total} bytes accepted");
+                // poc-responder's VDM backend replies with the payload length it
+                // reassembled; check it to prove the whole request arrived.
+                let want = u32::try_from(msg.len() - vendor_defined_overhead())
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes();
+                if !rsp[..len].ends_with(&want) {
+                    eprintln!("[req] Responder did not report the full request payload");
                     std::process::exit(1);
                 }
             }
@@ -250,6 +267,39 @@ fn main() {
             }
         }
     }
+
+    if large_response {
+        let Some(msg) = vendor_defined_request(n.version, SMALL_REQUEST_BYTES) else {
+            std::process::exit(1);
+        };
+        let mut rsp = [0u8; RESPONSE_BYTES];
+        match requester.send_request(&msg, &mut rsp) {
+            Ok(len) => {
+                println!(
+                    "[req] large response: {} ({len} bytes)",
+                    spdm_name(&rsp[..len])
+                );
+                let want = u32::try_from(msg.len() - vendor_defined_overhead())
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes();
+                // Envelope plus the payload, which ends with the request length.
+                if len < LARGE_RESPONSE_BYTES || !rsp[..len].ends_with(&want) {
+                    eprintln!("[req] Responder did not return the large response");
+                    std::process::exit(1);
+                }
+            }
+            Err(e) => {
+                eprintln!("[req] large response failed: {e:08x}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// Bytes of a `vendor_defined_request` message that are not payload: the SPDM
+/// header, the fixed envelope and the payload length field.
+fn vendor_defined_overhead() -> usize {
+    SpdmMsgHdrPdu::SIZE + VendorDefinedReqPdu::SIZE + size_of::<u16>()
 }
 
 /// A VENDOR_DEFINED_REQUEST of exactly `total` bytes (DMTF standard ID, no
@@ -269,6 +319,8 @@ struct Args {
     port: u16,
     /// Send a VENDOR_DEFINED request of this many bytes after attestation.
     large_request: Option<usize>,
+    /// Send a small VENDOR_DEFINED request and expect a `LARGE_RESPONSE_BYTES` reply.
+    large_response: bool,
     /// DER root certificates to trust; the demo roots when none are given.
     trust_anchors: Vec<Vec<u8>>,
 }
@@ -277,6 +329,7 @@ fn parse_args() -> Args {
     let mut port = DEFAULT_PORT;
     let mut trust_anchors = Vec::new();
     let mut large_request = None;
+    let mut large_response = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -294,6 +347,7 @@ fn parse_args() -> Args {
                     std::process::exit(1);
                 }));
             }
+            "--large-response" => large_response = true,
             "--root" => {
                 let path = args.next().unwrap_or_default();
                 trust_anchors.push(std::fs::read(&path).unwrap_or_else(|e| {
@@ -304,10 +358,12 @@ fn parse_args() -> Args {
             "-h" | "--help" => {
                 println!(
                     "usage: poc-requester [--port <PORT>] [--root <ROOT.der>]... \
-                     [--large-request <BYTES>]\n  \
+                     [--large-request <BYTES>] [--large-response]\n  \
                      --port  default {DEFAULT_PORT}\n  \
                      --large-request  after attestation, send a VENDOR_DEFINED request of\n          \
                      this many bytes (more than the peer's DataTransferSize, to force CHUNK_SEND)\n  \
+                     --large-response  after attestation, send a small VENDOR_DEFINED request\n          \
+                     and expect poc-responder's large reply, fetched through CHUNK_GET\n  \
                      --root  trust this DER root certificate (repeatable); replaces the\n          \
                      built-in demo roots, which only the poc-responder uses"
                 );
@@ -325,6 +381,7 @@ fn parse_args() -> Args {
     Args {
         port,
         large_request,
+        large_response,
         trust_anchors,
     }
 }
