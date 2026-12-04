@@ -70,6 +70,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         let caps = CapabilitiesBody::parse(body).map_err(|_| INVARIANT)?;
         self.peer_flags = caps.flags;
         self.peer_data_transfer_size = caps.data_transfer_size.get();
+        self.peer_max_spdm_msg_size = caps.max_spdm_msg_size.get();
         let result = (
             version,
             caps.flags,

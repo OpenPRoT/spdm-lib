@@ -70,3 +70,20 @@ jobs:
           (cd "$GITHUB_WORKSPACE"/spdm-emu/build/bin/; ./spdm_responder_emu --trans NONE --ver ${{ matrix.spdm_version }} --slot_id 0 --slot_count 1 --req_slot_id 0) &
           (sleep 1; cargo run --example poc-requester -- --port 2323 --root "$GITHUB_WORKSPACE"/spdm-emu/build/bin/ecp384/ca.cert.der)
 
+
+  chunked-messages:
+    # Runs the two PoC examples against each other. No spdm-emu Responder accepts
+    # the example's VENDOR_DEFINED request, so this is the only coverage of the
+    # Requester's CHUNK_SEND and CHUNK_GET paths.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@v2
+      - name: Cargo Build
+        run: cargo build --example poc-responder --example poc-requester
+      - name: Run chunked request and response flow
+        run: |
+          cargo run --example poc-responder -- --port 2324 &
+          sleep 1
+          cargo run --example poc-requester -- --port 2324 --large-request 20000 --large-response

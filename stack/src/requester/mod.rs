@@ -267,7 +267,6 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
     pub fn negotiate(&mut self) -> PalResult<Negotiated> {
         let versions = self.get_version()?;
         let (version, peer_flags, peer_dts, peer_max) = self.get_capabilities(&versions)?;
-        self.peer_max_spdm_msg_size = peer_max;
         let algs = self.negotiate_algorithms(version)?;
         Ok(Negotiated {
             version,
