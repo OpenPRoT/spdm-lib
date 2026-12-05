@@ -31,6 +31,7 @@
 //! the re-exports below. There is no SPDM-specific error alias —
 //! every runtime userspace API shares one error type.
 #![no_std]
+#![forbid(unsafe_code)]
 
 mod alloc;
 mod cert;
