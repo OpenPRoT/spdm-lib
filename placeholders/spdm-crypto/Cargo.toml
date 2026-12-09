@@ -5,6 +5,7 @@ name = "spdm-crypto"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
 
 [dependencies]
 spdm-errors = { workspace = true }
