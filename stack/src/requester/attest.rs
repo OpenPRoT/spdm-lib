@@ -370,4 +370,78 @@ mod tests {
         // Only the first GET_CERTIFICATE goes out; the loop does not re-ask.
         assert_eq!(r.into_transport().sent.len(), 1);
     }
+
+    /// Records what the ML-DSA verifier is asked to check.
+    struct Recorder(core::cell::RefCell<Option<(Vec<u8>, Vec<u8>)>>);
+    impl PeerVerifier for Recorder {
+        type PubKey = ();
+        fn validate_chain(&self, _: &[u8]) -> PalResult<()> {
+            Ok(())
+        }
+        fn verify_p384(&self, _: &(), _: &[u8; 48], _: &[u8]) -> PalResult<()> {
+            Err(INVARIANT)
+        }
+        fn verify_mldsa87(&self, _: &(), op: &[u8], msg: &[u8], _: &[u8]) -> PalResult<()> {
+            *self.0.borrow_mut() = Some((op.to_vec(), msg.to_vec()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn challenge_at_v14_verifies_with_v14_signing_context() {
+        use crate::requester::test_support::{NoHash, NoRng, Script};
+        use crate::requester::RequesterConfig;
+        use spdm_codec::ChallengeAuthRsp;
+
+        let v14 = SpdmVersion::V14;
+        let sig = [0u8; MLDSA87_SIGNATURE_SIZE];
+        let rsp = ChallengeAuthRsp {
+            slot_id: SLOT,
+            cert_chain_hash: &[0; SHA384_HASH_SIZE],
+            nonce: &[0; SPDM_NONCE_LEN],
+            meas_summary_hash: None,
+            opaque_len: 0,
+            requester_context: Some(&[0; REQUESTER_CONTEXT_LEN]),
+            signature: &sig,
+        };
+        let mut wire = alloc::vec![0u8; SpdmMsgHdrPdu::SIZE + rsp.body_size()];
+        rsp.encode_with_header(v14, &mut WireWriter::new(&mut wire))
+            .unwrap();
+
+        let transport = Script {
+            replies: alloc::vec![wire].into(),
+            sent: Vec::new(),
+        };
+        let mut r = SpdmRequester::with_config(
+            transport,
+            NoHash,
+            NoRng,
+            Recorder(Default::default()),
+            RequesterConfig::default(),
+        );
+        r.version = v14;
+        r.sig_algo = SpdmPalAsymAlgo::MlDsa87;
+        r.append_vca(&[]).unwrap();
+        r.challenge(SLOT, &()).unwrap();
+
+        // Request: 1.4 header plus the 1.3+ RequesterContext (NoRng nonce is zero).
+        let want = ChallengeReq {
+            slot_id: SLOT,
+            meas_summary_hash_type: 0,
+            nonce: [0; SPDM_NONCE_LEN],
+            requester_context: Some([0; REQUESTER_CONTEXT_LEN]),
+        };
+        let mut expected = alloc::vec![0u8; SpdmMsgHdrPdu::SIZE + want.body_size()];
+        want.encode_with_header(v14, &mut WireWriter::new(&mut expected))
+            .unwrap();
+
+        // Verification: the signed message leads with the 1.4 signing context.
+        let (op, msg) = r.verifier.0.borrow().clone().unwrap();
+        let ctx = build_signing_context(v14, OP_CHALLENGE_AUTH);
+        assert_eq!(op, OP_CHALLENGE_AUTH);
+        assert_eq!(&msg[..SPDM_SIGNING_CONTEXT_LEN], &ctx[..]);
+        assert!(ctx.starts_with(b"dmtf-spdm-v1.4.*"));
+
+        assert_eq!(r.into_transport().sent, alloc::vec![expected]);
+    }
 }

@@ -150,3 +150,62 @@ jobs:
           cargo run --example poc-responder -- --port 2324 &
           sleep 1
           cargo run --example poc-requester -- --port 2324 --large-request 20000 --large-response
+
+  responder-validator:
+    # Runs DMTF's SPDM-Responder-Validator (bundled in spdm-emu) against poc-responder.
+    # The validator always exits 0 and listens on a fixed port (2323), so the result
+    # is taken from test.log.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cache spdm-emu build output
+        id: cache-spdm-emu
+        uses: actions/cache@v5
+        with:
+          path: ${{ github.workspace }}/spdm-emu/build
+          key: spdm_emu-${{ env.SPDM_EMU_REF }}-${{ runner.os }}-${{ env.CACHE_INVALIDATOR }}
+
+      - name: Checkout DMTF spdm-emu
+        if: ${{ steps.cache-spdm-emu.outputs.cache-hit != 'true' }}
+        uses: actions/checkout@v4
+        with:
+          repository: DMTF/spdm-emu
+          ref: ${{ env.SPDM_EMU_REF }}
+          submodules: recursive
+          path: spdm-emu
+
+      - name: Build spdm-emu
+        if: ${{ steps.cache-spdm-emu.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt install -y build-essential
+          cd "$GITHUB_WORKSPACE"/spdm-emu
+          mkdir build -p && cd build
+          cmake -DARCH=x64 -DTOOLCHAIN=GCC -DTARGET=Debug -DCRYPTO=openssl ..
+          make copy_sample_key
+          make -j
+
+      - uses: actions/checkout@v4
+        with:
+          path: spdm-lib
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "spdm-lib"
+      - name: Cargo Build
+        run: |
+          cd spdm-lib
+          cargo build --example poc-responder
+      - name: Run validator
+        run: |
+          cd spdm-lib
+          cargo run --example poc-responder -- --port 2323 &
+          sleep 1
+          cd "$GITHUB_WORKSPACE"/spdm-emu/build/bin
+          ./spdm_device_validator_sample --trans NONE --slot_count 1 > validator.out
+          grep -q "test result done" test.log
+          ! grep -E '\bFAIL\b|fail: [1-9]' test.log
+      - name: Upload validator log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validator-test-log
+          path: spdm-emu/build/bin/test.log
