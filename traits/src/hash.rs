@@ -20,14 +20,6 @@
 //! hash state (the transcript manager, future signing flows) are
 //! generic over `State`, never tied to a particular backend.
 //!
-//! # Why `&impl SpdmPalIo` on every call?
-//!
-//! Backends that need per-IO scratch (the Caliptra mailbox impl
-//! allocates a 64-byte command buffer per call) use the
-//! [`SpdmPalIo`] handle to scope those allocations to the
-//! currently-in-flight SPDM exchange. Software backends ignore
-//! the `io` argument entirely.
-//!
 //! # Fallible clone on `State`
 //!
 //! [`SpdmPalHash::hash_clone`] lets the transcript manager fork a
@@ -79,9 +71,6 @@ pub trait SpdmPalHash {
     ///
     /// # Parameters
     ///
-    /// * `io` — Handle to the in-flight SPDM exchange. Backends
-    ///   that allocate per-call scratch use this to scope the
-    ///   allocation; software backends ignore it.
     /// * `algo` — Hash algorithm to use. Must be a value the
     ///   backend supports.
     /// * `seed` — Optional first chunk to feed in. Pass an empty
@@ -100,12 +89,7 @@ pub trait SpdmPalHash {
     /// * `Err(PalErrorCode)` — Backend-specific failure (mailbox
     ///   busy / hardware error / allocator exhausted / unsupported
     ///   `algo`). The exact code is backend-defined.
-    fn hash_init(
-        &self,
-        io: &impl SpdmPalIo,
-        algo: SpdmPalHashAlgo,
-        seed: &[u8],
-    ) -> PalResult<Self::State>;
+    fn hash_init(&self, algo: SpdmPalHashAlgo, seed: &[u8]) -> PalResult<Self::State>;
 
     /// Appends `data` to a running hash.
     ///
@@ -115,8 +99,6 @@ pub trait SpdmPalHash {
     ///
     /// # Parameters
     ///
-    /// * `io` — Handle to the in-flight SPDM exchange. See
-    ///   [`Self::hash_init`] for usage.
     /// * `state` — Running-hash state previously returned by
     ///   [`Self::hash_init`]; mutated in place.
     /// * `data` — Bytes to absorb into the running hash.
@@ -130,12 +112,7 @@ pub trait SpdmPalHash {
     /// * `Err(PalErrorCode)` — Backend-specific failure during the
     ///   update; `state` should be considered invalid on error and
     ///   not reused.
-    fn hash_update(
-        &self,
-        io: &impl SpdmPalIo,
-        state: &mut Self::State,
-        data: &[u8],
-    ) -> PalResult<()>;
+    fn hash_update(&self, state: &mut Self::State, data: &[u8]) -> PalResult<()>;
 
     /// Fallibly clones a running hash state.
     ///
@@ -143,7 +120,7 @@ pub trait SpdmPalHash {
     /// must not affect the other. Backends that allocate per-state
     /// storage should return `OUT_OF_MEMORY` instead of panicking when
     /// cloning cannot allocate.
-    fn hash_clone(&self, io: &impl SpdmPalIo, state: &Self::State) -> PalResult<Self::State>;
+    fn hash_clone(&self, state: &Self::State) -> PalResult<Self::State>;
 
     /// Finalises the running hash and writes the digest into the
     /// leading prefix of `out`.
@@ -154,8 +131,6 @@ pub trait SpdmPalHash {
     ///
     /// # Parameters
     ///
-    /// * `io` — Handle to the in-flight SPDM exchange. See
-    ///   [`Self::hash_init`] for usage.
     /// * `state` — Running-hash state to finalise.
     /// * `out` — Destination for the digest. Must be at least
     ///   `algo.hash_size()` bytes (the `algo` originally passed to
@@ -170,10 +145,5 @@ pub trait SpdmPalHash {
     ///
     /// * `Err(PalErrorCode)` — Backend-specific failure (mailbox
     ///   error, `out` too short, etc.).
-    fn hash_finish(
-        &self,
-        io: &impl SpdmPalIo,
-        state: &mut Self::State,
-        out: &mut [u8],
-    ) -> PalResult<()>;
+    fn hash_finish(&self, state: &mut Self::State, out: &mut [u8]) -> PalResult<()>;
 }

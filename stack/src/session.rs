@@ -25,7 +25,7 @@
 
 use core::ops::{Deref, DerefMut};
 use spdm_codec::{errors::SPDM_SESSION_LIMIT_EXCEEDED, HeartBeatPeriod, SpdmVersion};
-use spdm_traits::{PalResult, SpdmPalHash, SpdmPalIo};
+use spdm_traits::{PalResult, SpdmPalHash};
 
 use crate::heartbeat::HEARTBEAT_TIMEOUT_MULTIPLIER;
 use crate::key_schedule::{spdm_version_str, KeySchedule};
@@ -97,22 +97,16 @@ impl<S> SessionTranscript<S> {
     pub fn init_from_running<H: SpdmPalHash<State = S>>(
         &mut self,
         hash: &H,
-        io: &impl SpdmPalIo,
         running: &S,
     ) -> PalResult<()> {
-        self.th = Some(hash.hash_clone(io, running)?);
+        self.th = Some(hash.hash_clone(running)?);
         Ok(())
     }
 
     /// Append data to the running TH.
-    pub fn append<H: SpdmPalHash<State = S>>(
-        &mut self,
-        hash: &H,
-        io: &impl SpdmPalIo,
-        data: &[u8],
-    ) -> PalResult<()> {
+    pub fn append<H: SpdmPalHash<State = S>>(&mut self, hash: &H, data: &[u8]) -> PalResult<()> {
         let state = self.th.as_mut().ok_or(spdm_errors::codes::INVARIANT)?;
-        hash.hash_update(io, state, data)
+        hash.hash_update(state, data)
     }
 
     /// Clone the running state and finalize the clone to produce a
@@ -122,23 +116,21 @@ impl<S> SessionTranscript<S> {
     pub fn clone_and_finalize<H: SpdmPalHash<State = S>>(
         &self,
         hash: &H,
-        io: &impl SpdmPalIo,
         out: &mut [u8],
     ) -> PalResult<()> {
         let state = self.th.as_ref().ok_or(spdm_errors::codes::INVARIANT)?;
-        let mut clone = hash.hash_clone(io, state)?;
-        hash.hash_finish(io, &mut clone, out)
+        let mut clone = hash.hash_clone(state)?;
+        hash.hash_finish(&mut clone, out)
     }
 
     /// Finalize destructively (last use — e.g. TH2).
     pub fn finalize<H: SpdmPalHash<State = S>>(
         &mut self,
         hash: &H,
-        io: &impl SpdmPalIo,
         out: &mut [u8],
     ) -> PalResult<()> {
         let state = self.th.as_mut().ok_or(spdm_errors::codes::INVARIANT)?;
-        hash.hash_finish(io, state, out)?;
+        hash.hash_finish(state, out)?;
         self.th = None;
         Ok(())
     }
@@ -392,56 +384,29 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use spdm_traits::{SpdmPalHashAlgo, SpdmPalIoKind};
+    use spdm_traits::SpdmPalHashAlgo;
     use std::boxed::Box;
     use std::vec::Vec;
-
-    struct TestIo;
-
-    impl SpdmPalIo for TestIo {
-        fn kind(&self) -> SpdmPalIoKind {
-            SpdmPalIoKind::Message
-        }
-
-        fn request(&self) -> &[u8] {
-            &[]
-        }
-    }
 
     struct RecordingHash;
 
     impl SpdmPalHash for RecordingHash {
         type State = Vec<u8>;
 
-        fn hash_init(
-            &self,
-            _io: &impl SpdmPalIo,
-            _algo: SpdmPalHashAlgo,
-            seed: &[u8],
-        ) -> PalResult<Self::State> {
+        fn hash_init(&self, _algo: SpdmPalHashAlgo, seed: &[u8]) -> PalResult<Self::State> {
             Ok(seed.to_vec())
         }
 
-        fn hash_update(
-            &self,
-            _io: &impl SpdmPalIo,
-            state: &mut Self::State,
-            data: &[u8],
-        ) -> PalResult<()> {
+        fn hash_update(&self, state: &mut Self::State, data: &[u8]) -> PalResult<()> {
             state.extend_from_slice(data);
             Ok(())
         }
 
-        fn hash_clone(&self, _io: &impl SpdmPalIo, state: &Self::State) -> PalResult<Self::State> {
+        fn hash_clone(&self, state: &Self::State) -> PalResult<Self::State> {
             Ok(state.clone())
         }
 
-        fn hash_finish(
-            &self,
-            _io: &impl SpdmPalIo,
-            state: &mut Self::State,
-            out: &mut [u8],
-        ) -> PalResult<()> {
+        fn hash_finish(&self, state: &mut Self::State, out: &mut [u8]) -> PalResult<()> {
             out[..state.len()].copy_from_slice(state);
             Ok(())
         }
@@ -505,28 +470,21 @@ mod tests {
     #[test]
     fn transcript_preserves_order_and_snapshot_does_not_consume_state() {
         let hash = RecordingHash;
-        let io = TestIo;
         let running_vca = Vec::from(&b"VCA"[..]);
         let mut transcript = SessionTranscript::new();
-        transcript
-            .init_from_running(&hash, &io, &running_vca)
-            .unwrap();
+        transcript.init_from_running(&hash, &running_vca).unwrap();
 
-        transcript.append(&hash, &io, b"CERT").unwrap();
-        transcript.append(&hash, &io, b"KEY_EXCHANGE").unwrap();
+        transcript.append(&hash, b"CERT").unwrap();
+        transcript.append(&hash, b"KEY_EXCHANGE").unwrap();
 
         let mut snapshot = [0u8; 64];
-        transcript
-            .clone_and_finalize(&hash, &io, &mut snapshot)
-            .unwrap();
+        transcript.clone_and_finalize(&hash, &mut snapshot).unwrap();
         let expected_snapshot = b"VCACERTKEY_EXCHANGE";
         assert_eq!(&snapshot[..expected_snapshot.len()], expected_snapshot);
 
-        transcript.append(&hash, &io, b"FINISH").unwrap();
+        transcript.append(&hash, b"FINISH").unwrap();
         let mut final_transcript = [0u8; 64];
-        transcript
-            .finalize(&hash, &io, &mut final_transcript)
-            .unwrap();
+        transcript.finalize(&hash, &mut final_transcript).unwrap();
         let expected_final = b"VCACERTKEY_EXCHANGEFINISH";
         assert_eq!(&final_transcript[..expected_final.len()], expected_final);
         assert!(transcript.th.is_none());

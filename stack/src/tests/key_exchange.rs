@@ -48,7 +48,7 @@ fn run_key_exchange(opaque_data: &[u8]) -> Vec<u8> {
     let pal = TestPal::default();
     let io = TestIo::message(key_exchange_request(opaque_data));
     let mut state = negotiated_state(SpdmVersion::V13);
-    state.transcript.append_vca(&pal, &io, &[0xaa]).unwrap();
+    state.transcript.append_vca(&pal, &[0xaa]).unwrap();
     let mut sessions: Sessions<TestPal, 1> = crate::session::SessionManager::new();
 
     handle_key_exchange(&mut state, &mut sessions, &pal, &io).unwrap()
@@ -111,7 +111,7 @@ fn ecdsa_response_can_be_chunked() {
     state.peer_cap_flags = CapFlags::CHUNK;
     state.peer_data_transfer_size = 128;
     state.peer_max_spdm_msg_size = 1024;
-    state.transcript.append_vca(&pal, &io, &[0xaa]).unwrap();
+    state.transcript.append_vca(&pal, &[0xaa]).unwrap();
     let mut sessions: Sessions<TestPal, 1> = crate::session::SessionManager::new();
 
     let err_rsp = handle_key_exchange(&mut state, &mut sessions, &pal, &io).unwrap();
@@ -188,7 +188,7 @@ fn key_exchange_at(
     pal.set_now_ms(now_ms);
     let io = TestIo::message(key_exchange_request(&[]));
     let mut state = negotiated_state(SpdmVersion::V13);
-    state.transcript.append_vca(pal, &io, &[0xaa]).unwrap();
+    state.transcript.append_vca(pal, &[0xaa]).unwrap();
     handle_key_exchange(&mut state, sessions, pal, &io)
 }
 
@@ -249,7 +249,7 @@ fn doe_and_mctp_supported_key_exchange_has_identical_payloads_and_signing_inputs
                 request.resize(request.len().next_multiple_of(send_len_alignment), 0);
             }
             let io = TestIo::message(request);
-            state.transcript.append_vca(&pal, &io, b"VCA").unwrap();
+            state.transcript.append_vca(&pal, b"VCA").unwrap();
             let mut sessions: Sessions<TestPal, 1> = crate::session::SessionManager::new();
             let response = handle_key_exchange(&mut state, &mut sessions, &pal, &io).unwrap();
             let spdm_len = SpdmMsgHdrPdu::SIZE
@@ -293,8 +293,7 @@ fn invalid_key_exchange_preserves_capacity_and_transcript_for_valid_retry() {
         let mut state = negotiated_state(SpdmVersion::V13);
         let valid = key_exchange_request(&[]);
         let mut sessions: Sessions<TestPal, 1> = crate::session::SessionManager::new();
-        let seed = TestIo::message(Vec::new());
-        state.transcript.append_vca(&pal, &seed, b"VCA").unwrap();
+        state.transcript.append_vca(&pal, b"VCA").unwrap();
         for request in [
             valid[..valid.len() - 1].to_vec(),
             key_exchange_request(&[0xff]),
@@ -304,7 +303,7 @@ fn invalid_key_exchange_preserves_capacity_and_transcript_for_valid_retry() {
             assert!(!sessions.has_handshake_in_progress());
             assert!(pal.sign_ops.borrow().is_empty());
             let mut digest = [0; support::SHA384_DIGEST_SIZE];
-            pal.hash_finish(&io, state.transcript.vca.as_mut().unwrap(), &mut digest)
+            pal.hash_finish(state.transcript.vca.as_mut().unwrap(), &mut digest)
                 .unwrap();
             assert_eq!(digest, support::test_digest(b"VCA"));
         }

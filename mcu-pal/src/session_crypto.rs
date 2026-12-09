@@ -31,7 +31,6 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
 
     async fn ecdh_generate(
         &self,
-        _io: &impl SpdmPalIo,
         context: &mut [u8],
         exchange_data: &mut [u8],
     ) -> PalResult<()> {
@@ -40,7 +39,6 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
 
     async fn ecdh_finish(
         &self,
-        _io: &impl SpdmPalIo,
         context: &[u8],
         peer_exchange_data: &[u8],
     ) -> PalResult<Cmk> {
@@ -49,7 +47,6 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
 
     async fn hkdf_extract_bytes(
         &self,
-        _io: &impl SpdmPalIo,
         salt: &[u8],
         ikm: &Cmk,
     ) -> PalResult<Cmk> {
@@ -58,7 +55,6 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
 
     async fn hkdf_extract_key(
         &self,
-        _io: &impl SpdmPalIo,
         salt: &Cmk,
         ikm: &Cmk,
     ) -> PalResult<Cmk> {
@@ -67,7 +63,6 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
 
     async fn hkdf_expand(
         &self,
-        _io: &impl SpdmPalIo,
         prk: &Cmk,
         key_size: u32,
         info: &[u8],
@@ -77,7 +72,6 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
 
     async fn hmac(
         &self,
-        _io: &impl SpdmPalIo,
         key: &Cmk,
         data: &[u8],
         out: &mut [u8],
@@ -85,13 +79,12 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
         cm_hmac(self, key, data, out).await
     }
 
-    async fn import_key(&self, _io: &impl SpdmPalIo, data: &[u8]) -> PalResult<Cmk> {
+    async fn import_key(&self, data: &[u8]) -> PalResult<Cmk> {
         cm_import(self, CmKeyUsage::Hmac, data).await
     }
 
     async fn aead_encrypt(
         &self,
-        _io: &impl SpdmPalIo,
         key: &Cmk,
         spdm_version: u8,
         seq: u64,
@@ -114,7 +107,6 @@ impl<M: MeasurementProvider> SpdmPalSessionCrypto for PlatformSpdmPal<M> {
 
     async fn aead_decrypt(
         &self,
-        _io: &impl SpdmPalIo,
         key: &Cmk,
         spdm_version: u8,
         seq: u64,

@@ -243,15 +243,15 @@ fn handle_measurements_response<'a, Pal: SpdmPal>(
     // L1 covers every GET_MEASUREMENTS/MEASUREMENTS pair since it was last
     // re-initialized, signed or not; the response is hashed without its
     // signature (DSP0274 1.4, §10.12.2).
-    state.transcript.append_l1(pal, io, plan.spdm_req)?;
+    state.transcript.append_l1(pal, plan.spdm_req)?;
     let transcript_rsp = buf.get(head..signature_offset).ok_or(SPDM_UNSPECIFIED)?;
-    state.transcript.append_l1(pal, io, transcript_rsp)?;
+    state.transcript.append_l1(pal, transcript_rsp)?;
 
     if plan.signature_requested {
         // Finalizing consumes L1, which re-initializes it to null as required
         // once a signed MEASUREMENTS completes.
         let mut hash = [0u8; SHA384_HASH_SIZE];
-        state.transcript.finalize_l1(pal, io, &mut hash)?;
+        state.transcript.finalize_l1(pal, &mut hash)?;
 
         let signature = buf
             .get_mut(signature_offset..signature_offset + signature_len)
@@ -340,15 +340,15 @@ pub(crate) fn measurement_summary_hash<Pal: SpdmPal>(
         let block = block.get(..written).ok_or(SPDM_UNSPECIFIED)?;
 
         match hash_state.as_mut() {
-            Some(state) => pal.hash_update(io, state, block)?,
+            Some(state) => pal.hash_update(state, block)?,
             None => {
-                hash_state = Some(pal.hash_init(io, SpdmPalHashAlgo::Sha384, block)?);
+                hash_state = Some(pal.hash_init(SpdmPalHashAlgo::Sha384, block)?);
             }
         }
     }
 
     let mut state = hash_state.ok_or(SPDM_UNSPECIFIED)?;
-    pal.hash_finish(io, &mut state, out)?;
+    pal.hash_finish(&mut state, out)?;
     Ok(())
 }
 
@@ -529,10 +529,7 @@ mod tests {
         let mut state = support::negotiated_state(SpdmVersion::V14);
 
         let io = support::TestIo::message(get_measurements_request(SpdmVersion::V14, true));
-        state
-            .transcript
-            .append_vca(&pal, &io, &[0xAA, 0xBB])
-            .unwrap();
+        state.transcript.append_vca(&pal, &[0xAA, 0xBB]).unwrap();
         let (resp, spdm_len) =
             handle_get_measurements_req(&mut state, &pal, &io, io.request()).unwrap();
 
@@ -564,10 +561,7 @@ mod tests {
         let mut state = mldsa_state(SpdmVersion::V14);
 
         let io = support::TestIo::message(get_measurements_request(SpdmVersion::V14, true));
-        state
-            .transcript
-            .append_vca(&pal, &io, &[0xAA, 0xBB])
-            .unwrap();
+        state.transcript.append_vca(&pal, &[0xAA, 0xBB]).unwrap();
         let (resp, spdm_len) =
             handle_get_measurements_req(&mut state, &pal, &io, io.request()).unwrap();
 
@@ -600,10 +594,7 @@ mod tests {
         let mut state = mldsa_state(SpdmVersion::V14);
 
         let io = support::TestIo::message(get_measurements_request(SpdmVersion::V14, true));
-        state
-            .transcript
-            .append_vca(&pal, &io, &[0xAA, 0xBB])
-            .unwrap();
+        state.transcript.append_vca(&pal, &[0xAA, 0xBB]).unwrap();
         handle_get_measurements_req(&mut state, &pal, &io, io.request()).unwrap();
 
         let ops = pal.sign_ops.borrow();
@@ -642,10 +633,7 @@ mod tests {
             let mut request = get_measurements_request(SpdmVersion::V14, true);
             request.resize(request.len().next_multiple_of(send_len_alignment), 0);
             let io = support::TestIo::message(request);
-            state
-                .transcript
-                .append_vca(&pal, &io, &[0xAA, 0xBB])
-                .unwrap();
+            state.transcript.append_vca(&pal, &[0xAA, 0xBB]).unwrap();
             let (err_rsp, _) =
                 handle_get_measurements_req(&mut state, &pal, &io, io.request()).unwrap();
 
@@ -689,10 +677,7 @@ mod tests {
         state.peer_max_spdm_msg_size = 16384;
 
         let io = support::TestIo::message(get_measurements_request(SpdmVersion::V14, true));
-        state
-            .transcript
-            .append_vca(&pal, &io, &[0xAA, 0xBB])
-            .unwrap();
+        state.transcript.append_vca(&pal, &[0xAA, 0xBB]).unwrap();
         let (err_rsp, _) =
             handle_get_measurements_req(&mut state, &pal, &io, io.request()).unwrap();
 
@@ -721,10 +706,7 @@ mod tests {
         let io = support::TestIo::message(get_measurements_request(SpdmVersion::V14, false));
         // Our L1 accumulates unsigned exchanges too (f033fd7), so the transcript
         // needs a VCA before the request, unlike upstream.
-        state
-            .transcript
-            .append_vca(&pal, &io, &[0xAA, 0xBB])
-            .unwrap();
+        state.transcript.append_vca(&pal, &[0xAA, 0xBB]).unwrap();
         let (resp, _) = handle_get_measurements_req(&mut state, &pal, &io, io.request()).unwrap();
 
         assert_eq!(resp[1], ReqRespCode::MEASUREMENTS.0);
@@ -758,7 +740,7 @@ mod tests {
         req.extend_from_slice(body.as_bytes());
         let io = support::TestIo::message(req);
         // L1 forks from VCA, which negotiation always establishes first.
-        state.transcript.append_vca(&pal, &io, b"vca").unwrap();
+        state.transcript.append_vca(&pal, b"vca").unwrap();
 
         let (resp, spdm_len) =
             handle_get_measurements_req(&mut state, &pal, &io, io.request()).unwrap();

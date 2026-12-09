@@ -145,8 +145,7 @@ fn chunked_key_exchange_state(pal: &TestPal) -> ConnectionState<TestHashState, V
     state.peer_cap_flags = CapFlags::CHUNK;
     state.peer_data_transfer_size = 128;
     state.peer_max_spdm_msg_size = 1024;
-    let io = TestIo::message(Vec::new());
-    state.transcript.append_vca(pal, &io, &[0xaa]).unwrap();
+    state.transcript.append_vca(pal, &[0xaa]).unwrap();
     state
 }
 
@@ -203,15 +202,14 @@ fn get_version_clears_transcript_and_chunk_state() {
             send_len_alignment,
             ..TestPal::default()
         };
-        let io = TestIo::message(Vec::new());
         let mut state = ConnectionState {
             phase: Phase::AfterAlgorithms,
             version: SpdmVersion::V14,
             ..ConnectionState::default()
         };
-        state.transcript.append_vca(&pal, &io, b"VCA").unwrap();
-        state.transcript.append_m1(&pal, &io, b"M1").unwrap();
-        state.transcript.append_l1(&pal, &io, b"L1").unwrap();
+        state.transcript.append_vca(&pal, b"VCA").unwrap();
+        state.transcript.append_m1(&pal, b"M1").unwrap();
+        state.transcript.append_l1(&pal, b"L1").unwrap();
         state
             .large_msg_ctx
             .start_response(
@@ -238,7 +236,7 @@ fn get_version_clears_transcript_and_chunk_state() {
             [request.as_slice(), payload].concat()
         );
         let mut vca_digest = [0u8; support::SHA384_DIGEST_SIZE];
-        pal.hash_finish(&io, state.transcript.vca.as_mut().unwrap(), &mut vca_digest)
+        pal.hash_finish(state.transcript.vca.as_mut().unwrap(), &mut vca_digest)
             .unwrap();
         assert_eq!(vca_digest, test_digest(payload));
         assert!(state.transcript.m1.is_none());

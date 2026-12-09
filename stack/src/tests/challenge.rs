@@ -82,10 +82,7 @@ fn run_challenge(
     version: SpdmVersion,
 ) -> Vec<u8> {
     let io = TestIo::message(challenge_request(version, 0, 0));
-    state
-        .transcript
-        .append_vca(pal, &io, &[0xAA, 0xBB])
-        .unwrap();
+    state.transcript.append_vca(pal, &[0xAA, 0xBB]).unwrap();
     let rsp = handle_challenge(state, pal, &io).unwrap();
     rsp[pal.header_size()..].to_vec()
 }
@@ -193,10 +190,7 @@ fn challenge_v14_mldsa87_response_is_chunked_when_over_data_transfer_size() {
     state.peer_max_spdm_msg_size = 8192;
 
     let io = TestIo::message(challenge_request(SpdmVersion::V14, 0, 0));
-    state
-        .transcript
-        .append_vca(&pal, &io, &[0xAA, 0xBB])
-        .unwrap();
+    state.transcript.append_vca(&pal, &[0xAA, 0xBB]).unwrap();
     let err_rsp = handle_challenge(&mut state, &pal, &io).unwrap();
 
     // Oversized responses are announced via ERROR/LargeResponse carrying a handle.
@@ -282,7 +276,7 @@ fn doe_and_mctp_challenge_chunking_preserves_payload_and_signing_transcript() {
             state.peer_data_transfer_size = mtu as u32;
             state.peer_max_spdm_msg_size = 8192;
             let io = TestIo::message(challenge_request(SpdmVersion::V14, 0, 0));
-            state.transcript.append_vca(&pal, &io, b"VCA").unwrap();
+            state.transcript.append_vca(&pal, b"VCA").unwrap();
             let response = handle_challenge(&mut state, &pal, &io).unwrap();
             let signature_size = if pqc {
                 MLDSA87_SIGNATURE_SIZE

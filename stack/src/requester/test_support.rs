@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use spdm_codec::SpdmVersion;
 use spdm_errors::{codes::INVARIANT, PalResult};
-use spdm_traits::{SpdmPalHash, SpdmPalIo, SpdmPalRng};
+use spdm_traits::{SpdmPalHash, SpdmPalRng};
 
 use super::{PeerVerifier, RequesterConfig, RequesterTransport, SpdmRequester};
 
@@ -47,27 +47,22 @@ impl RequesterTransport for Script {
 pub(crate) struct NoHash;
 impl SpdmPalHash for NoHash {
     type State = ();
-    fn hash_init(
-        &self,
-        _: &impl SpdmPalIo,
-        _: spdm_traits::SpdmPalHashAlgo,
-        _: &[u8],
-    ) -> PalResult<()> {
+    fn hash_init(&self, _: spdm_traits::SpdmPalHashAlgo, _: &[u8]) -> PalResult<()> {
         Ok(())
     }
-    fn hash_update(&self, _: &impl SpdmPalIo, _: &mut (), _: &[u8]) -> PalResult<()> {
+    fn hash_update(&self, _: &mut (), _: &[u8]) -> PalResult<()> {
         Ok(())
     }
-    fn hash_clone(&self, _: &impl SpdmPalIo, _: &()) -> PalResult<()> {
+    fn hash_clone(&self, _: &()) -> PalResult<()> {
         Ok(())
     }
-    fn hash_finish(&self, _: &impl SpdmPalIo, _: &mut (), _: &mut [u8]) -> PalResult<()> {
+    fn hash_finish(&self, _: &mut (), _: &mut [u8]) -> PalResult<()> {
         Ok(())
     }
 }
 pub(crate) struct NoRng;
 impl SpdmPalRng for NoRng {
-    fn fill_random(&self, _: &impl SpdmPalIo, _: &mut [u8]) -> PalResult<()> {
+    fn fill_random(&self, _: &mut [u8]) -> PalResult<()> {
         Ok(())
     }
 }

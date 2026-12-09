@@ -47,8 +47,7 @@ fn measurement_pal() -> TestPal {
 /// Negotiated V1.2 connection with the VCA transcript established.
 fn measured_state(pal: &TestPal) -> ConnectionState<TestHashState, Vec<u8>> {
     let mut state = negotiated_state(SpdmVersion::V12);
-    let io = TestIo::message(Vec::new());
-    state.transcript.append_vca(pal, &io, b"vca").unwrap();
+    state.transcript.append_vca(pal, b"vca").unwrap();
     state
 }
 

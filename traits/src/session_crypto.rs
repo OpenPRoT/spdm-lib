@@ -38,60 +38,28 @@ pub trait SpdmPalSessionCrypto {
     ///
     /// Writes the opaque 76-byte context needed by [`Self::ecdh_finish`]
     /// and the 96-byte P-384 public exchange data.
-    fn ecdh_generate(
-        &self,
-        io: &impl SpdmPalIo,
-        context: &mut [u8],
-        exchange_data: &mut [u8],
-    ) -> PalResult<()>;
+    fn ecdh_generate(&self, context: &mut [u8], exchange_data: &mut [u8]) -> PalResult<()>;
 
     /// Complete the ECDH key exchange, producing a key handle to the
     /// shared secret (DHE_Secret).
-    fn ecdh_finish(
-        &self,
-        io: &impl SpdmPalIo,
-        context: &[u8],
-        peer_exchange_data: &[u8],
-    ) -> PalResult<Self::Key>;
+    fn ecdh_finish(&self, context: &[u8], peer_exchange_data: &[u8]) -> PalResult<Self::Key>;
 
     /// HKDF-Extract with raw-byte salt.
     ///
     /// Salt is imported into the crypto backend internally if needed.
-    fn hkdf_extract_bytes(
-        &self,
-        io: &impl SpdmPalIo,
-        salt: &[u8],
-        ikm: &Self::Key,
-    ) -> PalResult<Self::Key>;
+    fn hkdf_extract_bytes(&self, salt: &[u8], ikm: &Self::Key) -> PalResult<Self::Key>;
 
     /// HKDF-Extract with a key-handle salt.
-    fn hkdf_extract_key(
-        &self,
-        io: &impl SpdmPalIo,
-        salt: &Self::Key,
-        ikm: &Self::Key,
-    ) -> PalResult<Self::Key>;
+    fn hkdf_extract_key(&self, salt: &Self::Key, ikm: &Self::Key) -> PalResult<Self::Key>;
 
     /// HKDF-Expand producing a new key handle.
-    fn hkdf_expand(
-        &self,
-        io: &impl SpdmPalIo,
-        prk: &Self::Key,
-        key_size: u32,
-        info: &[u8],
-    ) -> PalResult<Self::Key>;
+    fn hkdf_expand(&self, prk: &Self::Key, key_size: u32, info: &[u8]) -> PalResult<Self::Key>;
 
     /// HMAC-SHA384. Returns bytes written to `out`.
-    fn hmac(
-        &self,
-        io: &impl SpdmPalIo,
-        key: &Self::Key,
-        data: &[u8],
-        out: &mut [u8],
-    ) -> PalResult<usize>;
+    fn hmac(&self, key: &Self::Key, data: &[u8], out: &mut [u8]) -> PalResult<usize>;
 
     /// Import raw key material. Returns a key handle.
-    fn import_key(&self, io: &impl SpdmPalIo, data: &[u8]) -> PalResult<Self::Key>;
+    fn import_key(&self, data: &[u8]) -> PalResult<Self::Key>;
 
     /// SPDM AES-256-GCM encrypt for one secured-message fragment.
     ///
@@ -106,7 +74,6 @@ pub trait SpdmPalSessionCrypto {
     #[allow(clippy::too_many_arguments)]
     fn aead_encrypt(
         &self,
-        io: &impl SpdmPalIo,
         key: &Self::Key,
         spdm_version: u8,
         seq: u64,
@@ -124,7 +91,6 @@ pub trait SpdmPalSessionCrypto {
     #[allow(clippy::too_many_arguments)]
     fn aead_decrypt(
         &self,
-        io: &impl SpdmPalIo,
         key: &Self::Key,
         spdm_version: u8,
         seq: u64,

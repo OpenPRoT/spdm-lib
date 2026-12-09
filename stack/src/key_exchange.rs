@@ -286,7 +286,6 @@ fn handle_key_exchange_request<'a, Pal: SpdmPal, const N: usize>(
             .ok_or(SPDM_UNSPECIFIED)?;
         let shared_secret = generate_key_exchange_secret(
             pal,
-            io,
             ke_req.exchange_data,
             response_exchange_data,
             key_exchange_workspace,
@@ -363,7 +362,6 @@ fn handle_key_exchange_request<'a, Pal: SpdmPal, const N: usize>(
 /// Returns `SPDM_UNSPECIFIED` if cryptographic operations fail.
 fn generate_key_exchange_secret<Pal: SpdmPal>(
     pal: &Pal,
-    io: &<Pal as SpdmPalIoTransport>::Io<'_>,
     peer_exchange_data: &[u8],
     response_exchange_data: &mut [u8],
     key_exchange_workspace: &mut [u8],
@@ -378,9 +376,9 @@ fn generate_key_exchange_secret<Pal: SpdmPal>(
     let ecdh_context = key_exchange_workspace
         .get_mut(..ECDH_P384_ENCRYPTED_CONTEXT_SIZE)
         .ok_or(SPDM_UNSPECIFIED)?;
-    pal.ecdh_generate(io, ecdh_context, response_exchange_data)
+    pal.ecdh_generate(ecdh_context, response_exchange_data)
         .map_err(|_| SPDM_UNSPECIFIED)?;
-    pal.ecdh_finish(io, ecdh_context, peer_exchange_data)
+    pal.ecdh_finish(ecdh_context, peer_exchange_data)
         .map_err(|_| SPDM_UNSPECIFIED)
 }
 
@@ -437,7 +435,7 @@ fn key_exchange_inner<'a, Pal: SpdmPal, const N: usize>(
     session.key_schedule.set_dhe_secret(shared_secret);
 
     let vca_state = state.transcript.vca.as_ref().ok_or(SPDM_UNSPECIFIED)?;
-    session.transcript.init_from_running(pal, io, vca_state)?;
+    session.transcript.init_from_running(pal, vca_state)?;
 
     let asym_algo = state.asym_algo();
     let cert_chain_hash = &mut *hash_scratch;
@@ -455,14 +453,14 @@ fn key_exchange_inner<'a, Pal: SpdmPal, const N: usize>(
         .map_err(|_| SPDM_UNSPECIFIED)?;
         pal.cache_chain_digest(slot_id, asym_algo, SpdmPalHashAlgo::Sha384, cert_chain_hash);
     }
-    session.transcript.append(pal, io, cert_chain_hash)?;
+    session.transcript.append(pal, cert_chain_hash)?;
 
     {
         let spdm_req = request
             .bytes()?
             .get(..spdm_req_len)
             .ok_or(SPDM_INVALID_REQUEST)?;
-        session.transcript.append(pal, io, spdm_req)?;
+        session.transcript.append(pal, spdm_req)?;
     }
     drop(request);
 
@@ -507,26 +505,26 @@ fn key_exchange_inner<'a, Pal: SpdmPal, const N: usize>(
     drop(meas_summary_hash);
 
     let partial_spdm = resp.get(head..head + no_sig_len).ok_or(SPDM_UNSPECIFIED)?;
-    session.transcript.append(pal, io, partial_spdm)?;
+    session.transcript.append(pal, partial_spdm)?;
 
     let th1 = &mut *hash_scratch;
-    session.transcript.clone_and_finalize(pal, io, th1)?;
+    session.transcript.clone_and_finalize(pal, th1)?;
 
     let sig_slot = resp
         .get_mut(head + no_sig_len..head + no_sig_len + sig_len)
         .ok_or(SPDM_UNSPECIFIED)?;
     build_signing_context(state.version, signing_ctx);
-    compute_tbs_hash(pal, io, signing_ctx, th1).map_err(|_| SPDM_UNSPECIFIED)?;
+    compute_tbs_hash(pal, signing_ctx, th1).map_err(|_| SPDM_UNSPECIFIED)?;
     let written = pal
         .sign(io, slot_id, SigningInput::EccP384Digest(th1), sig_slot)
         .map_err(|_| SPDM_UNSPECIFIED)?;
     if written != sig_len {
         return Err(SPDM_UNSPECIFIED);
     }
-    session.transcript.append(pal, io, sig_slot)?;
+    session.transcript.append(pal, sig_slot)?;
 
     let th1_prime = &mut *hash_scratch;
-    session.transcript.clone_and_finalize(pal, io, th1_prime)?;
+    session.transcript.clone_and_finalize(pal, th1_prime)?;
     session
         .key_schedule
         .generate_handshake_keys(pal, io, th1_prime)?;
@@ -536,7 +534,6 @@ fn key_exchange_inner<'a, Pal: SpdmPal, const N: usize>(
         .ok_or(SPDM_UNSPECIFIED)?;
     let vd_len = session.key_schedule.hmac_finished(
         pal,
-        io,
         SessionKeyType::ResponseFinishedKey,
         th1_prime,
         vd_slot,
@@ -544,7 +541,7 @@ fn key_exchange_inner<'a, Pal: SpdmPal, const N: usize>(
     if vd_len != SHA384_HASH_SIZE {
         return Err(SPDM_UNSPECIFIED);
     }
-    session.transcript.append(pal, io, vd_slot)?;
+    session.transcript.append(pal, vd_slot)?;
 
     let (resp, returned_len) =
         guard.finish_response_with_limit(state, pal, io, head, spdm_len, inline_response_limit)?;
@@ -587,13 +584,12 @@ fn build_signing_context(version: SpdmVersion, ctx: &mut [u8; SPDM_SIGNING_CONTE
 
 fn compute_tbs_hash<Pal: SpdmPal>(
     pal: &Pal,
-    io: &<Pal as SpdmPalIoTransport>::Io<'_>,
     signing_ctx: &[u8; SPDM_SIGNING_CONTEXT_LEN],
     transcript_hash: &mut [u8; SHA384_HASH_SIZE],
 ) -> spdm_errors::PalResult<()> {
-    let mut state = pal.hash_init(io, SpdmPalHashAlgo::Sha384, signing_ctx)?;
-    pal.hash_update(io, &mut state, transcript_hash)?;
-    pal.hash_finish(io, &mut state, transcript_hash)
+    let mut state = pal.hash_init(SpdmPalHashAlgo::Sha384, signing_ctx)?;
+    pal.hash_update(&mut state, transcript_hash)?;
+    pal.hash_finish(&mut state, transcript_hash)
 }
 
 #[cfg(test)]

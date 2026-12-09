@@ -44,7 +44,7 @@ use spdm_codec::{
     OtherParamSupport, PqcAsymAlgos, SpdmVersion,
 };
 use spdm_errors::{domain, PalErrorCode, PalResult, SUBDOMAIN_LOCAL};
-use spdm_traits::{SpdmPalAsymAlgo, SpdmPalHash, SpdmPalIo, SpdmPalIoKind, SpdmPalRng};
+use spdm_traits::{SpdmPalAsymAlgo, SpdmPalHash, SpdmPalRng};
 
 use crate::transcript::Transcript;
 
@@ -181,22 +181,6 @@ const BUF_LEN: usize = 8192;
 /// certificates is about 30 KiB.
 const CHAIN_BUF_LEN: usize = 40 * 1024;
 
-/// Minimal [`SpdmPalIo`] shim for the requester's hash calls.
-///
-/// The requester drives the transcript hash directly (not through a responder
-/// I/O exchange), but `SpdmPalHash` methods take `&impl SpdmPalIo`. Host hash
-/// backends ignore the `io` argument, so a no-op stand-in suffices.
-pub(crate) struct NullIo;
-
-impl SpdmPalIo for NullIo {
-    fn kind(&self) -> SpdmPalIoKind {
-        SpdmPalIoKind::Message
-    }
-    fn request(&self) -> &[u8] {
-        &[]
-    }
-}
-
 /// SPDM requester driver.
 ///
 /// Generic over the transport `T`, a hash backend `H` (transcript + TBS), a
@@ -285,17 +269,17 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
 
     /// Append `bytes` to the VCA transcript slot.
     pub(crate) fn append_vca(&mut self, bytes: &[u8]) -> PalResult<()> {
-        self.transcript.append_vca(&self.hash, &NullIo, bytes)
+        self.transcript.append_vca(&self.hash, bytes)
     }
 
     /// Append `bytes` to the M1 transcript slot.
     pub(crate) fn append_m1(&mut self, bytes: &[u8]) -> PalResult<()> {
-        self.transcript.append_m1(&self.hash, &NullIo, bytes)
+        self.transcript.append_m1(&self.hash, bytes)
     }
 
     /// Append `bytes` to the L1 transcript slot.
     pub(crate) fn append_l1(&mut self, bytes: &[u8]) -> PalResult<()> {
-        self.transcript.append_l1(&self.hash, &NullIo, bytes)
+        self.transcript.append_l1(&self.hash, bytes)
     }
 
     /// Consume the requester and return the underlying transport.

@@ -841,7 +841,6 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
             .key_schedule
             .decrypt(
                 pal,
-                io,
                 decrypt_key_type,
                 version.to_u8(),
                 aad,
@@ -1074,7 +1073,6 @@ fn encrypt_secured_spdm_response<'a, Pal: SpdmPal>(
         .key_schedule
         .encrypt(
             pal,
-            io,
             key_type,
             version.to_u8(),
             rsp_aad,

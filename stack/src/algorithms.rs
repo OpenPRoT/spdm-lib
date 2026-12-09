@@ -115,10 +115,10 @@ pub(crate) fn handle_negotiate_algorithms<'a, Pal: SpdmPal>(
 
     // SPDM: NEGOTIATE_ALGORITHMS + ALGORITHMS contribute to VCA.
     let head = pal.header_size();
-    state.transcript.append_vca(pal, io, io.request())?;
+    state.transcript.append_vca(pal, io.request())?;
     state
         .transcript
-        .append_vca(pal, io, &resp[head..head + spdm_len])?;
+        .append_vca(pal, &resp[head..head + spdm_len])?;
 
     state.phase = Phase::AfterAlgorithms;
     Ok(resp)
@@ -403,7 +403,7 @@ mod tests {
                 ..ConnectionState::default()
             };
             let io = TestIo::message(request.clone());
-            state.transcript.append_vca(&pal, &io, b"VCA").unwrap();
+            state.transcript.append_vca(&pal, b"VCA").unwrap();
             let response = handle_negotiate_algorithms(&mut state, &pal, &io).unwrap();
             let length =
                 u16::from_le_bytes([response[header_size + 4], response[header_size + 5]]) as usize;
@@ -507,9 +507,8 @@ mod tests {
         response: &[u8],
     ) {
         let pal = TestPal::default();
-        let io = TestIo::message(Vec::new());
         let mut digest = [0; support::SHA384_DIGEST_SIZE];
-        pal.hash_finish(&io, state.transcript.vca.as_mut().unwrap(), &mut digest)
+        pal.hash_finish(state.transcript.vca.as_mut().unwrap(), &mut digest)
             .unwrap();
         assert_eq!(digest, test_digest(response));
     }

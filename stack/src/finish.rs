@@ -87,19 +87,16 @@ pub(crate) fn handle_finish<Pal: SpdmPal>(
     let finish_prefix = spdm_msg
         .get(..finish_prefix_len)
         .ok_or(SPDM_INVALID_REQUEST)?;
-    session.transcript.append(pal, io, finish_prefix)?;
+    session.transcript.append(pal, finish_prefix)?;
 
     // ── Verify requester HMAC ───────────────────────────────────────
     let mut th_hash = Zeroizing::new([0u8; SHA384_HASH_SIZE]);
-    session
-        .transcript
-        .clone_and_finalize(pal, io, &mut *th_hash)?;
+    session.transcript.clone_and_finalize(pal, &mut *th_hash)?;
 
     // Wiped on every exit, including the early returns below.
     let mut expected_vd = Zeroizing::new([0u8; SHA384_HASH_SIZE]);
     let vd_len = session.key_schedule.hmac_finished(
         pal,
-        io,
         SessionKeyType::RequestFinishedKey,
         &*th_hash,
         &mut *expected_vd,
@@ -113,7 +110,7 @@ pub(crate) fn handle_finish<Pal: SpdmPal>(
     }
 
     // ── Feed verify_data to TH (completes FINISH_REQ in TH) ────────
-    session.transcript.append(pal, io, req_verify_data)?;
+    session.transcript.append(pal, req_verify_data)?;
 
     // ── Build FINISH_RSP SPDM message ──────────────────────────────
     let mut rsp_buf = [0u8; FINISH_RSP_MAX_SPDM_SIZE];
@@ -127,11 +124,11 @@ pub(crate) fn handle_finish<Pal: SpdmPal>(
     let rsp = rsp_buf.get(..rsp_len).ok_or(SPDM_UNSPECIFIED)?;
 
     // ── Feed FINISH_RSP to TH ──────────────────────────────────────
-    session.transcript.append(pal, io, rsp)?;
+    session.transcript.append(pal, rsp)?;
 
     // ── Finalize TH → TH2 ─────────────────────────────────────────
     let mut th2 = [0u8; SHA384_HASH_SIZE];
-    session.transcript.finalize(pal, io, &mut th2)?;
+    session.transcript.finalize(pal, &mut th2)?;
 
     // ── Derive data keys ───────────────────────────────────────────
     session.key_schedule.generate_data_keys(pal, io, &th2)?;

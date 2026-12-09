@@ -56,7 +56,6 @@ impl<M: MeasurementProvider> SpdmPalHash for PlatformSpdmPal<M> {
     #[inline]
     async fn hash_init(
         &self,
-        _io: &impl SpdmPalIo,
         algo: SpdmPalHashAlgo,
         seed: &[u8],
     ) -> PalResult<Self::State> {
@@ -67,7 +66,6 @@ impl<M: MeasurementProvider> SpdmPalHash for PlatformSpdmPal<M> {
     #[inline]
     async fn hash_update(
         &self,
-        _io: &impl SpdmPalIo,
         state: &mut Self::State,
         data: &[u8],
     ) -> PalResult<()> {
@@ -75,7 +73,7 @@ impl<M: MeasurementProvider> SpdmPalHash for PlatformSpdmPal<M> {
     }
 
     #[inline]
-    fn hash_clone(&self, _io: &impl SpdmPalIo, state: &Self::State) -> PalResult<Self::State> {
+    fn hash_clone(&self, state: &Self::State) -> PalResult<Self::State> {
         let buf = self.allocator.alloc_bytes(SHA_CONTEXT_SIZE)?;
         Ok(state.clone_into(buf))
     }
@@ -83,7 +81,6 @@ impl<M: MeasurementProvider> SpdmPalHash for PlatformSpdmPal<M> {
     #[inline]
     async fn hash_finish(
         &self,
-        _io: &impl SpdmPalIo,
         state: &mut Self::State,
         out: &mut [u8],
     ) -> PalResult<()> {

@@ -22,7 +22,7 @@
 //! work.
 
 use spdm_errors::{codes::NOT_IMPLEMENTED, PalResult};
-use spdm_traits::{SpdmPalIo, SpdmPalSessionCrypto};
+use spdm_traits::SpdmPalSessionCrypto;
 
 use super::HostPal;
 
@@ -33,69 +33,36 @@ pub struct SessionKey;
 impl SpdmPalSessionCrypto for HostPal {
     type Key = SessionKey;
 
-    fn ecdh_generate(
-        &self,
-        _io: &impl SpdmPalIo,
-        _context: &mut [u8],
-        _exchange_data: &mut [u8],
-    ) -> PalResult<()> {
+    fn ecdh_generate(&self, _context: &mut [u8], _exchange_data: &mut [u8]) -> PalResult<()> {
         Err(NOT_IMPLEMENTED)
     }
 
-    fn ecdh_finish(
-        &self,
-        _io: &impl SpdmPalIo,
-        _context: &[u8],
-        _peer_exchange_data: &[u8],
-    ) -> PalResult<Self::Key> {
+    fn ecdh_finish(&self, _context: &[u8], _peer_exchange_data: &[u8]) -> PalResult<Self::Key> {
         Err(NOT_IMPLEMENTED)
     }
 
-    fn hkdf_extract_bytes(
-        &self,
-        _io: &impl SpdmPalIo,
-        _salt: &[u8],
-        _ikm: &Self::Key,
-    ) -> PalResult<Self::Key> {
+    fn hkdf_extract_bytes(&self, _salt: &[u8], _ikm: &Self::Key) -> PalResult<Self::Key> {
         Err(NOT_IMPLEMENTED)
     }
 
-    fn hkdf_extract_key(
-        &self,
-        _io: &impl SpdmPalIo,
-        _salt: &Self::Key,
-        _ikm: &Self::Key,
-    ) -> PalResult<Self::Key> {
+    fn hkdf_extract_key(&self, _salt: &Self::Key, _ikm: &Self::Key) -> PalResult<Self::Key> {
         Err(NOT_IMPLEMENTED)
     }
 
-    fn hkdf_expand(
-        &self,
-        _io: &impl SpdmPalIo,
-        _prk: &Self::Key,
-        _key_size: u32,
-        _info: &[u8],
-    ) -> PalResult<Self::Key> {
+    fn hkdf_expand(&self, _prk: &Self::Key, _key_size: u32, _info: &[u8]) -> PalResult<Self::Key> {
         Err(NOT_IMPLEMENTED)
     }
 
-    fn hmac(
-        &self,
-        _io: &impl SpdmPalIo,
-        _key: &Self::Key,
-        _data: &[u8],
-        _out: &mut [u8],
-    ) -> PalResult<usize> {
+    fn hmac(&self, _key: &Self::Key, _data: &[u8], _out: &mut [u8]) -> PalResult<usize> {
         Err(NOT_IMPLEMENTED)
     }
 
-    fn import_key(&self, _io: &impl SpdmPalIo, _data: &[u8]) -> PalResult<Self::Key> {
+    fn import_key(&self, _data: &[u8]) -> PalResult<Self::Key> {
         Err(NOT_IMPLEMENTED)
     }
 
     fn aead_encrypt(
         &self,
-        _io: &impl SpdmPalIo,
         _key: &Self::Key,
         _spdm_version: u8,
         _seq: u64,
@@ -108,7 +75,6 @@ impl SpdmPalSessionCrypto for HostPal {
 
     fn aead_decrypt(
         &self,
-        _io: &impl SpdmPalIo,
         _key: &Self::Key,
         _spdm_version: u8,
         _seq: u64,
