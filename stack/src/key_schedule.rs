@@ -157,7 +157,7 @@ impl<K: Clone> KeySchedule<K> {
             .dhe_secret
             .take()
             .ok_or(spdm_errors::codes::INVARIANT)?;
-        let hs = pal.hkdf_extract_bytes(io, &ZERO_HASH, &dhe)?;
+        let hs = pal.hkdf_extract_bytes(&ZERO_HASH, &dhe)?;
         self.master_ctx.handshake_secret = Some(hs);
 
         let hs_ref = self
@@ -238,8 +238,8 @@ impl<K: Clone> KeySchedule<K> {
         let salt_1 = hkdf_expand_bin_str(pal, io, self.version_str, hs_ref, BinStr::Str0, None)?;
 
         // Master-Secret = HKDF-Extract(Salt_1, zero_filled)
-        let zero_cmk = pal.import_key(io, &ZERO_HASH)?;
-        self.master_ctx.master_secret = Some(pal.hkdf_extract_key(io, &salt_1, &zero_cmk)?);
+        let zero_cmk = pal.import_key(&ZERO_HASH)?;
+        self.master_ctx.master_secret = Some(pal.hkdf_extract_key(&salt_1, &zero_cmk)?);
 
         let ms_ref = self
             .master_ctx
@@ -276,13 +276,12 @@ impl<K: Clone> KeySchedule<K> {
     pub fn hmac_finished<'a, P: SpdmPalSessionCrypto<Key = K>>(
         &'a self,
         pal: &'a P,
-        io: &'a impl SpdmPalIo,
         key_type: SessionKeyType,
         data: &'a [u8],
         out: &'a mut [u8],
     ) -> PalResult<PalResult<usize>> {
         let key = self.finished_key(key_type)?;
-        Ok(pal.hmac(io, key, data, out))
+        Ok(pal.hmac(key, data, out))
     }
 
     /// Encrypt with the appropriate session key.
@@ -290,7 +289,6 @@ impl<K: Clone> KeySchedule<K> {
     pub fn encrypt<P: SpdmPalSessionCrypto<Key = K>>(
         &mut self,
         pal: &P,
-        io: &impl SpdmPalIo,
         key_type: SessionKeyType,
         spdm_version: u8,
         aad: &[u8],
@@ -298,7 +296,7 @@ impl<K: Clone> KeySchedule<K> {
         ciphertext: &mut [u8],
     ) -> PalResult<(usize, [u8; 16])> {
         let (key, seq) = self.aead_key_and_seq(key_type)?;
-        let result = pal.aead_encrypt(io, key, spdm_version, *seq, aad, plaintext, ciphertext)?;
+        let result = pal.aead_encrypt(key, spdm_version, *seq, aad, plaintext, ciphertext)?;
         // Increment the seq number after successful encryption.
         *seq += 1;
         Ok(result)
@@ -309,7 +307,6 @@ impl<K: Clone> KeySchedule<K> {
     pub fn decrypt<P: SpdmPalSessionCrypto<Key = K>>(
         &mut self,
         pal: &P,
-        io: &impl SpdmPalIo,
         key_type: SessionKeyType,
         spdm_version: u8,
         aad: &[u8],
@@ -318,8 +315,7 @@ impl<K: Clone> KeySchedule<K> {
         plaintext: &mut [u8],
     ) -> PalResult<usize> {
         let (key, seq) = self.aead_key_and_seq(key_type)?;
-        let result =
-            pal.aead_decrypt(io, key, spdm_version, *seq, aad, ciphertext, tag, plaintext)?;
+        let result = pal.aead_decrypt(key, spdm_version, *seq, aad, ciphertext, tag, plaintext)?;
         // Increment the seq number after successful authentication and decryption.
         *seq += 1;
         Ok(result)
@@ -449,7 +445,7 @@ fn hkdf_expand_bin_str<P: SpdmPalAlloc + SpdmPalSessionCrypto>(
         &mut info,
     )?;
     let info = info.get(..len).ok_or(spdm_errors::codes::INVARIANT)?;
-    pal.hkdf_expand(io, prk, SHA384_HASH_SIZE as u32, info)
+    pal.hkdf_expand(prk, SHA384_HASH_SIZE as u32, info)
 }
 
 /// Build the SPDM HKDF info field in caller-provided scratch.
@@ -507,10 +503,9 @@ mod tests {
     use crate::test_support::{TestIo, TestPal};
     use std::vec;
 
-    fn decrypt(schedule: &mut KeySchedule<u8>, pal: &TestPal, io: &TestIo) -> PalResult<usize> {
+    fn decrypt(schedule: &mut KeySchedule<u8>, pal: &TestPal) -> PalResult<usize> {
         schedule.decrypt(
             pal,
-            io,
             SessionKeyType::RequestDataKey,
             SpdmVersion::V12.to_u8(),
             &[],
@@ -533,16 +528,16 @@ mod tests {
             .generate_data_keys(&pal, &io, &[0; SHA384_HASH_SIZE])
             .unwrap();
 
-        decrypt(&mut schedule, &pal, &io).unwrap();
+        decrypt(&mut schedule, &pal).unwrap();
         assert_eq!(pal.last_aead_decrypt_sequence.get(), Some(0));
 
         pal.aead_decrypt_error
             .set(Some(spdm_errors::codes::INVARIANT));
-        assert!(decrypt(&mut schedule, &pal, &io).is_err());
+        assert!(decrypt(&mut schedule, &pal).is_err());
         assert_eq!(pal.last_aead_decrypt_sequence.get(), Some(1));
 
         pal.aead_decrypt_error.set(None);
-        decrypt(&mut schedule, &pal, &io).unwrap();
+        decrypt(&mut schedule, &pal).unwrap();
         assert_eq!(pal.last_aead_decrypt_sequence.get(), Some(1));
     }
 }

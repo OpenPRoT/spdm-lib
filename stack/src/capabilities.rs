@@ -124,10 +124,10 @@ pub(crate) fn handle_get_capabilities<'a, Pal: SpdmPal>(
 
     // SPDM: GET_CAPABILITIES + CAPABILITIES contribute to VCA.
     let head = pal.header_size();
-    state.transcript.append_vca(pal, io, io.request())?;
+    state.transcript.append_vca(pal, io.request())?;
     state
         .transcript
-        .append_vca(pal, io, &resp[head..head + spdm_len])?;
+        .append_vca(pal, &resp[head..head + spdm_len])?;
 
     state.phase = Phase::AfterCapabilities;
     Ok(resp)

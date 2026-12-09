@@ -17,12 +17,12 @@
 use rand::RngCore;
 
 use spdm_errors::PalResult;
-use spdm_traits::{SpdmPalIo, SpdmPalRng};
+use spdm_traits::SpdmPalRng;
 
 use super::HostPal;
 
 impl SpdmPalRng for HostPal {
-    fn fill_random(&self, _io: &impl SpdmPalIo, out: &mut [u8]) -> PalResult<()> {
+    fn fill_random(&self, out: &mut [u8]) -> PalResult<()> {
         rand::thread_rng().fill_bytes(out);
         Ok(())
     }

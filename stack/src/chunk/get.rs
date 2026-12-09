@@ -118,7 +118,7 @@ pub(crate) fn handle_chunk_get<'a, Pal: SpdmPal>(
         match active_rsp.kind {
             LargeResponse::Certificate(cert_rsp) => {
                 cert_rsp.fill_chunk(pal, io, state.version, bytes_sent, chunk)?;
-                state.transcript.append_m1(pal, io, chunk)?;
+                state.transcript.append_m1(pal, chunk)?;
             }
             LargeResponse::Buffered => {
                 let large = state

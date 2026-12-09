@@ -19,7 +19,7 @@ use spdm_codec::{ReqRespCode, SpdmVersion};
 use spdm_traits::{NoVdmBackend, SpdmPalAlloc};
 
 use crate::test_support as support;
-use support::{established_session, secured_io, secured_spdm_response, TestIo, TestPal};
+use support::{established_session, secured_io, secured_spdm_response, TestPal};
 
 #[test]
 fn replay_authentication_failure_destroys_session_and_rejects_stale_record() {
@@ -35,8 +35,7 @@ fn replay_authentication_failure(header_size: usize, send_len_alignment: usize) 
         ..TestPal::default()
     };
     let (mut state, mut sessions, session_id) = established_session(&pal);
-    let seed_io = TestIo::message(std::vec::Vec::new());
-    state.transcript.append_vca(&pal, &seed_io, b"VCA").unwrap();
+    state.transcript.append_vca(&pal, b"VCA").unwrap();
     let request = [SpdmVersion::V12.to_u8(), ReqRespCode::GET_DIGESTS.0, 0, 0];
     let io = secured_io(session_id, &request);
 
@@ -138,13 +137,12 @@ fn invalid_finish_releases_session_for_fresh_finish_and_teardown_on_both_layouts
             ..TestPal::default()
         };
         let (mut state, mut sessions, session_id) = support::handshake_session(&pal);
-        let seed = TestIo::message(std::vec::Vec::new());
-        state.transcript.append_vca(&pal, &seed, b"VCA").unwrap();
+        state.transcript.append_vca(&pal, b"VCA").unwrap();
         sessions
             .find_mut(session_id)
             .unwrap()
             .transcript
-            .init_from_running(&pal, &seed, state.transcript.vca.as_ref().unwrap())
+            .init_from_running(&pal, state.transcript.vca.as_ref().unwrap())
             .unwrap();
         let prefix = [SpdmVersion::V12.to_u8(), ReqRespCode::FINISH.0, 0, 0];
         let mut request = prefix.to_vec();
@@ -176,7 +174,7 @@ fn invalid_finish_releases_session_for_fresh_finish_and_teardown_on_both_layouts
         let session = sessions.find_mut(fresh_id).unwrap();
         session
             .transcript
-            .init_from_running(&pal, &seed, state.transcript.vca.as_ref().unwrap())
+            .init_from_running(&pal, state.transcript.vca.as_ref().unwrap())
             .unwrap();
         session.key_schedule.set_dhe_secret(1);
         session

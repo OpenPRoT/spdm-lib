@@ -103,10 +103,10 @@ pub(crate) fn handle_get_digests<'a, Pal: SpdmPal>(
     let resp = build_response(pal, io, state.version, &digests_body)?;
 
     let head = pal.header_size();
-    state.transcript.append_m1(pal, io, spdm_msg)?;
+    state.transcript.append_m1(pal, spdm_msg)?;
     state
         .transcript
-        .append_m1(pal, io, &resp[head..head + spdm_len])?;
+        .append_m1(pal, &resp[head..head + spdm_len])?;
 
     state.phase = Phase::AfterDigests;
     Ok((resp, spdm_len))
@@ -174,7 +174,7 @@ pub(crate) fn cert_chain_hash<Pal: SpdmPal>(
     write_fixed(&mut hdr, 0, &cert_chain_length_field(total_len)?);
     pal.root_cert_hash(io, slot, asym_algo, algo, &mut hdr[4..4 + digest_size])?;
 
-    let mut state = pal.hash_init(io, algo, &hdr)?;
+    let mut state = pal.hash_init(algo, &hdr)?;
 
     let mut offset = 0;
     loop {
@@ -183,7 +183,7 @@ pub(crate) fn cert_chain_hash<Pal: SpdmPal>(
         if n == 0 {
             break;
         }
-        pal.hash_update(io, &mut state, &buf[..n])?;
+        pal.hash_update(&mut state, &buf[..n])?;
         offset += n;
         if n < buf.len() {
             break;
@@ -194,5 +194,5 @@ pub(crate) fn cert_chain_hash<Pal: SpdmPal>(
         return Err(spdm_errors::codes::INVARIANT);
     }
 
-    pal.hash_finish(io, &mut state, out)
+    pal.hash_finish(&mut state, out)
 }

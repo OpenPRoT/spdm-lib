@@ -198,13 +198,12 @@ pub(crate) fn spdm_signing_context(
 
 fn compute_tbs_hash<Pal: SpdmPal>(
     pal: &Pal,
-    io: &<Pal as SpdmPalIoTransport>::Io<'_>,
     signing_ctx: &[u8; SPDM_SIGNING_CONTEXT_LEN],
     transcript_hash: &mut [u8; SHA384_HASH_SIZE],
 ) -> spdm_errors::PalResult<()> {
-    let mut state = pal.hash_init(io, SpdmPalHashAlgo::Sha384, signing_ctx)?;
-    pal.hash_update(io, &mut state, transcript_hash)?;
-    pal.hash_finish(io, &mut state, transcript_hash)
+    let mut state = pal.hash_init(SpdmPalHashAlgo::Sha384, signing_ctx)?;
+    pal.hash_update(&mut state, transcript_hash)?;
+    pal.hash_finish(&mut state, transcript_hash)
 }
 
 /// Sign a transcript hash with either ECDSA P-384 or ML-DSA-87.
@@ -230,8 +229,7 @@ pub(crate) fn sign_transcript<Pal: SpdmPal>(
     let mut raw_signing_message = [0u8; SPDM_RAW_SIGNING_MESSAGE_LEN];
     let signing_input = match asym_algo {
         SpdmPalAsymAlgo::EccP384 => {
-            compute_tbs_hash(pal, io, &signing_ctx, transcript_hash)
-                .map_err(|_| SPDM_UNSPECIFIED)?;
+            compute_tbs_hash(pal, &signing_ctx, transcript_hash).map_err(|_| SPDM_UNSPECIFIED)?;
             SigningInput::EccP384Digest(transcript_hash)
         }
         SpdmPalAsymAlgo::MlDsa87 => {

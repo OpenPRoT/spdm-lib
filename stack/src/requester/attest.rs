@@ -36,7 +36,7 @@ use zerocopy::FromBytes;
 
 use crate::signing::{build_signing_context, compute_tbs_hash, OP_CHALLENGE_AUTH, OP_MEASUREMENTS};
 
-use super::{NullIo, PeerVerifier, RequesterTransport, SpdmRequester, BUF_LEN, CHAIN_BUF_LEN};
+use super::{PeerVerifier, RequesterTransport, SpdmRequester, BUF_LEN, CHAIN_BUF_LEN};
 
 /// SPDM cert-chain wire header: length(2) | reserved(2) | root_hash(48).
 const SPDM_CERT_CHAIN_HDR_LEN: usize = 4 + SHA384_HASH_SIZE;
@@ -144,7 +144,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         let requester_context =
             (version >= SpdmVersion::V13).then_some([0u8; REQUESTER_CONTEXT_LEN]);
         let mut nonce = [0u8; SPDM_NONCE_LEN];
-        self.rng.fill_random(&NullIo, &mut nonce)?;
+        self.rng.fill_random(&mut nonce)?;
         let req = ChallengeReq {
             slot_id,
             meas_summary_hash_type: 0, // none (this milestone)
@@ -182,7 +182,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         let requester_context =
             (version >= SpdmVersion::V13).then_some([0u8; REQUESTER_CONTEXT_LEN]);
         let mut nonce = [0u8; SPDM_NONCE_LEN];
-        self.rng.fill_random(&NullIo, &mut nonce)?;
+        self.rng.fill_random(&mut nonce)?;
         let req = GetMeasurementsReq {
             attributes: MEAS_ATTR_SIGNATURE_REQUESTED,
             measurement_operation: MEAS_OP_ALL,
@@ -289,7 +289,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         let ctx = build_signing_context(version, op);
         match self.sig_algo {
             SpdmPalAsymAlgo::EccP384 => {
-                let tbs = compute_tbs_hash(&self.hash, &NullIo, &ctx, hash)?;
+                let tbs = compute_tbs_hash(&self.hash, &ctx, hash)?;
                 self.verifier.verify_p384(pubkey, &tbs, sig)
             }
             SpdmPalAsymAlgo::MlDsa87 => {
@@ -312,8 +312,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         prefix[..m1_len].copy_from_slice(&msg[..m1_len]);
         self.append_m1(&prefix[..m1_len])?;
         let mut m1_hash = [0u8; SHA384_HASH_SIZE];
-        self.transcript
-            .finalize_m1(&self.hash, &NullIo, &mut m1_hash)?;
+        self.transcript.finalize_m1(&self.hash, &mut m1_hash)?;
         Ok(m1_hash)
     }
 
@@ -327,8 +326,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         prefix[..l1_len].copy_from_slice(&msg[..l1_len]);
         self.append_l1(&prefix[..l1_len])?;
         let mut l1_hash = [0u8; SHA384_HASH_SIZE];
-        self.transcript
-            .finalize_l1(&self.hash, &NullIo, &mut l1_hash)?;
+        self.transcript.finalize_l1(&self.hash, &mut l1_hash)?;
         Ok(l1_hash)
     }
 }
