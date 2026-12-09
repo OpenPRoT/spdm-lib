@@ -5,6 +5,7 @@ name = "spdm-transport-sys"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
 
 [dependencies]
 spdm-platform = { workspace = true }

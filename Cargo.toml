@@ -25,6 +25,7 @@ exclude = ["mcu-pal"]
 version = "0.1.0"
 edition = "2021"
 authors = ["Caliptra contributors", "OpenPRoT contributors"]
+license = "Apache-2.0"
 
 [workspace.lints.clippy]
 too_many_arguments = { level = "allow", priority = 1 }

@@ -5,6 +5,7 @@ name = "spdm-examples"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
 publish = false
 description = "Host proof-of-concept SPDM Requester and Responder, run against DMTF spdm-emu."
 # Sources live in responder/ and requester/ beside this manifest, not in the

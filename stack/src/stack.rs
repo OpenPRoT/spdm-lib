@@ -443,7 +443,7 @@ impl<Pal: SpdmPal, const MAX_SESSIONS: usize, Vdm: SpdmVdmBackend>
                 let n = r.len().min(8);
                 let _ = write!(&mut console, "[spdm] req len={}", r.len());
                 for x in &r[..n] {
-                    let _ = write!(&mut console, " {:02x}", x);
+                    let _ = write!(&mut console, " {x:02x}");
                 }
                 let _ = writeln!(&mut console);
             }
@@ -467,7 +467,7 @@ impl<Pal: SpdmPal, const MAX_SESSIONS: usize, Vdm: SpdmVdmBackend>
                                 let n = body.len().min(8);
                                 let _ = write!(&mut console, "[spdm] rsp len={}", body.len());
                                 for x in &body[..n] {
-                                    let _ = write!(&mut console, " {:02x}", x);
+                                    let _ = write!(&mut console, " {x:02x}");
                                 }
                                 let _ = writeln!(&mut console);
                             }
