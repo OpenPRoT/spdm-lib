@@ -20,19 +20,14 @@
 use sha2::{Digest, Sha384};
 
 use spdm_errors::{codes::INVARIANT, PalResult};
-use spdm_traits::{SpdmPalHash, SpdmPalHashAlgo, SpdmPalIo};
+use spdm_traits::{SpdmPalHash, SpdmPalHashAlgo};
 
 use super::HostPal;
 
 impl SpdmPalHash for HostPal {
     type State = Sha384;
 
-    fn hash_init(
-        &self,
-        _io: &impl SpdmPalIo,
-        algo: SpdmPalHashAlgo,
-        seed: &[u8],
-    ) -> PalResult<Self::State> {
+    fn hash_init(&self, algo: SpdmPalHashAlgo, seed: &[u8]) -> PalResult<Self::State> {
         match algo {
             SpdmPalHashAlgo::Sha384 => {
                 let mut h = Sha384::new();
@@ -44,28 +39,18 @@ impl SpdmPalHash for HostPal {
         }
     }
 
-    fn hash_update(
-        &self,
-        _io: &impl SpdmPalIo,
-        state: &mut Self::State,
-        data: &[u8],
-    ) -> PalResult<()> {
+    fn hash_update(&self, state: &mut Self::State, data: &[u8]) -> PalResult<()> {
         if !data.is_empty() {
             state.update(data);
         }
         Ok(())
     }
 
-    fn hash_clone(&self, _io: &impl SpdmPalIo, state: &Self::State) -> PalResult<Self::State> {
+    fn hash_clone(&self, state: &Self::State) -> PalResult<Self::State> {
         Ok(state.clone())
     }
 
-    fn hash_finish(
-        &self,
-        _io: &impl SpdmPalIo,
-        state: &mut Self::State,
-        out: &mut [u8],
-    ) -> PalResult<()> {
+    fn hash_finish(&self, state: &mut Self::State, out: &mut [u8]) -> PalResult<()> {
         if out.len() < 48 {
             return Err(INVARIANT);
         }

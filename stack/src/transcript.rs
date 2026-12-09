@@ -30,7 +30,7 @@
 //! first time M1 / L1 start contributing. This lets heap-backed hash
 //! states report allocation failure instead of panicking.
 
-use spdm_traits::{PalResult, SpdmPalHash, SpdmPalHashAlgo, SpdmPalIo};
+use spdm_traits::{PalResult, SpdmPalHash, SpdmPalHashAlgo};
 
 /// One of the running transcripts the responder maintains.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -110,112 +110,75 @@ impl<S> Transcript<S> {
         self.l1.is_some()
     }
 
-    pub fn append_vca<'a, H>(
-        &'a mut self,
-        hash: &'a H,
-        io: &'a impl SpdmPalIo,
-        bytes: &'a [u8],
-    ) -> PalResult<()>
+    pub fn append_vca<'a, H>(&'a mut self, hash: &'a H, bytes: &'a [u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S> + 'a,
     {
-        self.append(Slot::Vca, hash, io, bytes)
+        self.append(Slot::Vca, hash, bytes)
     }
 
-    pub fn append_m1<'a, H>(
-        &'a mut self,
-        hash: &'a H,
-        io: &'a impl SpdmPalIo,
-        bytes: &'a [u8],
-    ) -> PalResult<()>
+    pub fn append_m1<'a, H>(&'a mut self, hash: &'a H, bytes: &'a [u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S> + 'a,
     {
-        self.append(Slot::M1, hash, io, bytes)
+        self.append(Slot::M1, hash, bytes)
     }
 
-    pub fn append_l1<'a, H>(
-        &'a mut self,
-        hash: &'a H,
-        io: &'a impl SpdmPalIo,
-        bytes: &'a [u8],
-    ) -> PalResult<()>
+    pub fn append_l1<'a, H>(&'a mut self, hash: &'a H, bytes: &'a [u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S> + 'a,
     {
-        self.append(Slot::L1, hash, io, bytes)
+        self.append(Slot::L1, hash, bytes)
     }
 
-    pub fn finalize_m1<'a, H>(
-        &'a mut self,
-        hash: &'a H,
-        io: &'a impl SpdmPalIo,
-        out: &'a mut [u8],
-    ) -> PalResult<()>
+    pub fn finalize_m1<'a, H>(&'a mut self, hash: &'a H, out: &'a mut [u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S> + 'a,
     {
-        self.finalize(Slot::M1, hash, io, out)
+        self.finalize(Slot::M1, hash, out)
     }
 
-    pub fn finalize_l1<'a, H>(
-        &'a mut self,
-        hash: &'a H,
-        io: &'a impl SpdmPalIo,
-        out: &'a mut [u8],
-    ) -> PalResult<()>
+    pub fn finalize_l1<'a, H>(&'a mut self, hash: &'a H, out: &'a mut [u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S> + 'a,
     {
-        self.finalize(Slot::L1, hash, io, out)
+        self.finalize(Slot::L1, hash, out)
     }
 
     // ---- Workhorses (the only `#[inline(never)]` symbols) ---------------
 
     #[inline(never)]
-    fn append<H>(
-        &mut self,
-        slot: Slot,
-        hash: &H,
-        io: &impl SpdmPalIo,
-        bytes: &[u8],
-    ) -> PalResult<()>
+    fn append<H>(&mut self, slot: Slot, hash: &H, bytes: &[u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S>,
     {
         // Lazy init / fork on first call after reset.
         match slot {
             Slot::Vca if self.vca.is_none() => {
-                self.vca = Some(hash.hash_init(io, SpdmPalHashAlgo::Sha384, bytes)?);
+                self.vca = Some(hash.hash_init(SpdmPalHashAlgo::Sha384, bytes)?);
                 return Ok(());
             }
             Slot::M1 if self.m1.is_none() => {
                 let vca = self.vca.as_ref().ok_or(spdm_errors::codes::INVARIANT)?;
-                self.m1 = Some(hash.hash_clone(io, vca)?);
+                self.m1 = Some(hash.hash_clone(vca)?);
             }
             Slot::L1 if self.l1.is_none() => {
                 let vca = self.vca.as_ref().ok_or(spdm_errors::codes::INVARIANT)?;
-                self.l1 = Some(hash.hash_clone(io, vca)?);
+                self.l1 = Some(hash.hash_clone(vca)?);
             }
             _ => {}
         }
         let state = self.slot_mut(slot).ok_or(spdm_errors::codes::INVARIANT)?;
-        hash.hash_update(io, state, bytes)
+        hash.hash_update(state, bytes)
     }
 
     #[inline(never)]
-    fn finalize<H>(
-        &mut self,
-        slot: Slot,
-        hash: &H,
-        io: &impl SpdmPalIo,
-        out: &mut [u8],
-    ) -> PalResult<()>
+    fn finalize<H>(&mut self, slot: Slot, hash: &H, out: &mut [u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S>,
     {
         let state = self.slot_mut(slot).ok_or(spdm_errors::codes::INVARIANT)?;
-        hash.hash_finish(io, state, out)?;
+        hash.hash_finish(state, out)?;
         *self.slot_opt_mut(slot) = None;
         Ok(())
     }
@@ -244,12 +207,12 @@ impl<S> Transcript<S> {
     /// This is used to seed per-session TH transcripts: TH starts
     /// with `hash(VCA)` (the 48-byte SHA-384 digest), not a fork of
     /// the running VCA hash state.
-    pub fn vca_digest<H>(&self, hash: &H, io: &impl SpdmPalIo, out: &mut [u8]) -> PalResult<()>
+    pub fn vca_digest<H>(&self, hash: &H, out: &mut [u8]) -> PalResult<()>
     where
         H: SpdmPalHash<State = S>,
     {
         let vca = self.vca.as_ref().ok_or(spdm_errors::codes::INVARIANT)?;
-        let mut clone = hash.hash_clone(io, vca)?;
-        hash.hash_finish(io, &mut clone, out)
+        let mut clone = hash.hash_clone(vca)?;
+        hash.hash_finish(&mut clone, out)
     }
 }

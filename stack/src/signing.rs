@@ -27,7 +27,7 @@ use spdm_codec::{
     SpdmVersion, SHA384_HASH_SIZE, SPDM_CONTEXT_LEN, SPDM_PREFIX_LEN, SPDM_SIGNING_CONTEXT_LEN,
 };
 use spdm_errors::PalResult;
-use spdm_traits::{SpdmPalHash, SpdmPalHashAlgo, SpdmPalIo};
+use spdm_traits::{SpdmPalHash, SpdmPalHashAlgo};
 
 /// SPDM operation string for CHALLENGE_AUTH signing (DSP0274 §15.6).
 pub const OP_CHALLENGE_AUTH: &[u8] = b"responder-challenge_auth signing";
@@ -67,13 +67,12 @@ pub fn build_signing_context(version: SpdmVersion, op: &[u8]) -> [u8; SPDM_SIGNI
 /// supplied hash backend.
 pub fn compute_tbs_hash<H: SpdmPalHash>(
     hash: &H,
-    io: &impl SpdmPalIo,
     signing_ctx: &[u8; SPDM_SIGNING_CONTEXT_LEN],
     message_hash: &[u8; SHA384_HASH_SIZE],
 ) -> PalResult<[u8; SHA384_HASH_SIZE]> {
-    let mut state = hash.hash_init(io, SpdmPalHashAlgo::Sha384, signing_ctx)?;
-    hash.hash_update(io, &mut state, message_hash)?;
+    let mut state = hash.hash_init(SpdmPalHashAlgo::Sha384, signing_ctx)?;
+    hash.hash_update(&mut state, message_hash)?;
     let mut tbs = [0u8; SHA384_HASH_SIZE];
-    hash.hash_finish(io, &mut state, &mut tbs)?;
+    hash.hash_finish(&mut state, &mut tbs)?;
     Ok(tbs)
 }

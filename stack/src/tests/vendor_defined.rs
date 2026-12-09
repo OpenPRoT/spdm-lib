@@ -86,11 +86,7 @@ fn init_vdm_test_state(
     pal: &TestPal,
 ) -> ConnectionState<TestHashState, Vec<u8>> {
     let mut state = negotiated_state(version);
-    let io = TestIo::message(Vec::new());
-    state
-        .transcript
-        .append_vca(pal, &io, &[0xAA, 0xBB])
-        .unwrap();
+    state.transcript.append_vca(pal, &[0xAA, 0xBB]).unwrap();
     state
 }
 

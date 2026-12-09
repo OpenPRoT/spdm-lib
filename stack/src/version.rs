@@ -91,10 +91,10 @@ pub(crate) fn handle_get_version<'a, Pal: SpdmPal>(
     // GET_VERSION + VERSION contribute to VCA.
     // Use spdm_len to exclude any transport-layer padding (e.g. DOE DWORD alignment).
     let head = pal.header_size();
-    state.transcript.append_vca(pal, io, io.request())?;
+    state.transcript.append_vca(pal, io.request())?;
     state
         .transcript
-        .append_vca(pal, io, &resp[head..head + spdm_len])?;
+        .append_vca(pal, &resp[head..head + spdm_len])?;
 
     state.phase = Phase::AfterVersion;
     Ok(resp)

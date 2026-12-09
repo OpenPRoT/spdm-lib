@@ -1302,7 +1302,7 @@ mod tests {
                 state.version = SpdmVersion::V13;
                 state.peer_data_transfer_size = 128;
                 state.peer_max_spdm_msg_size = 8192;
-                state.transcript.append_vca(&pal, &io, b"VCA").unwrap();
+                state.transcript.append_vca(&pal, b"VCA").unwrap();
                 let request = key_exchange_request(ECDH_P384_EXCHANGE_DATA_SIZE);
                 let make_chunk = |sequence: usize| {
                     let start = sequence * CHUNK_DATA_LEN;
@@ -1430,7 +1430,7 @@ mod tests {
         let io = TestIo::message(Vec::new());
         let mut state = chunking_state();
         state.version = SpdmVersion::V13;
-        state.transcript.append_vca(&pal, &io, &[0xaa]).unwrap();
+        state.transcript.append_vca(&pal, &[0xaa]).unwrap();
         let request = key_exchange_request(ECDH_P384_EXCHANGE_DATA_SIZE);
         init_buffered_key_exchange(&mut state, &request, 7);
         let mut sessions = test_sessions();
@@ -1471,7 +1471,7 @@ mod tests {
             + ECC_P384_SIGNATURE_SIZE
             + SHA384_HASH_SIZE) as u32;
         state.peer_max_spdm_msg_size = 8192;
-        state.transcript.append_vca(&pal, &io, &[0xaa]).unwrap();
+        state.transcript.append_vca(&pal, &[0xaa]).unwrap();
         let request = key_exchange_request(ECDH_P384_EXCHANGE_DATA_SIZE);
         init_buffered_key_exchange(&mut state, &request, 9);
         let mut sessions = test_sessions();

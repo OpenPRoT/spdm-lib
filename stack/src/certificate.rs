@@ -337,7 +337,7 @@ pub(crate) fn handle_get_certificate<'a, Pal: SpdmPal>(
             SPDM_LARGE_RESPONSE.with_extended_data([handle]),
         )?;
 
-        state.transcript.append_m1(pal, io, spdm_msg)?;
+        state.transcript.append_m1(pal, spdm_msg)?;
         state.large_msg_ctx.start_response(
             LargeResponse::Certificate(cert_rsp),
             cert_rsp.response_size(),
@@ -384,10 +384,10 @@ pub(crate) fn handle_get_certificate<'a, Pal: SpdmPal>(
     };
 
     let head = pal.header_size();
-    state.transcript.append_m1(pal, io, spdm_msg)?;
+    state.transcript.append_m1(pal, spdm_msg)?;
     state
         .transcript
-        .append_m1(pal, io, &resp[head..head + spdm_len])?;
+        .append_m1(pal, &resp[head..head + spdm_len])?;
 
     state.phase = Phase::AfterCertificate;
     Ok((resp, spdm_len))

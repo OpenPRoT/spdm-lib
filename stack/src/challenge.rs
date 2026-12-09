@@ -76,7 +76,7 @@ pub(crate) fn handle_challenge<'a, Pal: SpdmPal>(
     }
 
     // Append CHALLENGE request to M1 transcript.
-    state.transcript.append_m1(pal, io, req)?;
+    state.transcript.append_m1(pal, req)?;
 
     let asym_algo = state.asym_algo();
 
@@ -171,11 +171,11 @@ pub(crate) fn handle_challenge<'a, Pal: SpdmPal>(
     // Append CHALLENGE_AUTH response (without signature) to M1.
     // Only the SPDM message bytes, not transport padding.
     let prefix = resp.get(head..head + no_sig_len).ok_or(SPDM_UNSPECIFIED)?;
-    state.transcript.append_m1(pal, io, prefix)?;
+    state.transcript.append_m1(pal, prefix)?;
 
     // Finalize M1 transcript hash.
     let mut m1_hash = [0u8; SHA384_HASH_SIZE];
-    state.transcript.finalize_m1(pal, io, &mut m1_hash)?;
+    state.transcript.finalize_m1(pal, &mut m1_hash)?;
 
     // Sign directly into the response's signature slot.
     let sig_slot = resp

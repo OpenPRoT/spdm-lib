@@ -26,7 +26,6 @@ pub trait SpdmPalRng {
     /// Fills all of `out` with random bytes.
     ///
     /// Must either fill the whole slice or return an error; callers never
-    /// use a partially filled buffer. Like [`SpdmPalHash`], takes the in-flight
-    /// `io` handle so backends needing per-exchange scratch can scope it.
-    fn fill_random(&self, io: &impl SpdmPalIo, out: &mut [u8]) -> PalResult<()>;
+    /// use a partially filled buffer.
+    fn fill_random(&self, out: &mut [u8]) -> PalResult<()>;
 }

@@ -304,7 +304,7 @@ impl SpdmPalIoTransport for TestPal {
 }
 
 impl spdm_traits::SpdmPalRng for TestPal {
-    fn fill_random(&self, _io: &impl SpdmPalIo, out: &mut [u8]) -> PalResult<()> {
+    fn fill_random(&self, out: &mut [u8]) -> PalResult<()> {
         out.fill(0xA5);
         Ok(())
     }
@@ -313,39 +313,24 @@ impl spdm_traits::SpdmPalRng for TestPal {
 impl SpdmPalHash for TestPal {
     type State = TestHashState;
 
-    fn hash_init(
-        &self,
-        _io: &impl SpdmPalIo,
-        _algo: SpdmPalHashAlgo,
-        seed: &[u8],
-    ) -> PalResult<Self::State> {
+    fn hash_init(&self, _algo: SpdmPalHashAlgo, seed: &[u8]) -> PalResult<Self::State> {
         Ok(TestHashState {
             digest: test_digest(seed),
             bytes: seed.to_vec(),
         })
     }
 
-    fn hash_update(
-        &self,
-        _io: &impl SpdmPalIo,
-        state: &mut Self::State,
-        data: &[u8],
-    ) -> PalResult<()> {
+    fn hash_update(&self, state: &mut Self::State, data: &[u8]) -> PalResult<()> {
         state.digest = test_digest(data);
         state.bytes.extend_from_slice(data);
         Ok(())
     }
 
-    fn hash_clone(&self, _io: &impl SpdmPalIo, state: &Self::State) -> PalResult<Self::State> {
+    fn hash_clone(&self, state: &Self::State) -> PalResult<Self::State> {
         Ok(state.clone())
     }
 
-    fn hash_finish(
-        &self,
-        _io: &impl SpdmPalIo,
-        state: &mut Self::State,
-        out: &mut [u8],
-    ) -> PalResult<()> {
+    fn hash_finish(&self, state: &mut Self::State, out: &mut [u8]) -> PalResult<()> {
         self.hash_finishes.borrow_mut().push(state.bytes.clone());
         out[..SHA384_DIGEST_SIZE].copy_from_slice(&state.digest);
         Ok(())
@@ -627,72 +612,39 @@ impl SpdmPalMeasurements for TestPal {
 impl SpdmPalSessionCrypto for TestPal {
     type Key = u8;
 
-    fn ecdh_generate(
-        &self,
-        _io: &impl SpdmPalIo,
-        _context: &mut [u8],
-        exchange_data: &mut [u8],
-    ) -> PalResult<()> {
+    fn ecdh_generate(&self, _context: &mut [u8], exchange_data: &mut [u8]) -> PalResult<()> {
         exchange_data.fill(0x4d);
         Ok(())
     }
 
-    fn ecdh_finish(
-        &self,
-        _io: &impl SpdmPalIo,
-        _context: &[u8],
-        _peer_exchange_data: &[u8],
-    ) -> PalResult<Self::Key> {
+    fn ecdh_finish(&self, _context: &[u8], _peer_exchange_data: &[u8]) -> PalResult<Self::Key> {
         Ok(1)
     }
 
-    fn hkdf_extract_bytes(
-        &self,
-        _io: &impl SpdmPalIo,
-        _salt: &[u8],
-        _ikm: &Self::Key,
-    ) -> PalResult<Self::Key> {
+    fn hkdf_extract_bytes(&self, _salt: &[u8], _ikm: &Self::Key) -> PalResult<Self::Key> {
         Ok(1)
     }
 
-    fn hkdf_extract_key(
-        &self,
-        _io: &impl SpdmPalIo,
-        _salt: &Self::Key,
-        _ikm: &Self::Key,
-    ) -> PalResult<Self::Key> {
+    fn hkdf_extract_key(&self, _salt: &Self::Key, _ikm: &Self::Key) -> PalResult<Self::Key> {
         Ok(1)
     }
 
-    fn hkdf_expand(
-        &self,
-        _io: &impl SpdmPalIo,
-        _prk: &Self::Key,
-        _key_size: u32,
-        _info: &[u8],
-    ) -> PalResult<Self::Key> {
+    fn hkdf_expand(&self, _prk: &Self::Key, _key_size: u32, _info: &[u8]) -> PalResult<Self::Key> {
         Ok(1)
     }
 
-    fn hmac(
-        &self,
-        _io: &impl SpdmPalIo,
-        _key: &Self::Key,
-        data: &[u8],
-        out: &mut [u8],
-    ) -> PalResult<usize> {
+    fn hmac(&self, _key: &Self::Key, data: &[u8], out: &mut [u8]) -> PalResult<usize> {
         let n = out.len().min(data.len());
         out[..n].copy_from_slice(&data[..n]);
         Ok(n)
     }
 
-    fn import_key(&self, _io: &impl SpdmPalIo, _data: &[u8]) -> PalResult<Self::Key> {
+    fn import_key(&self, _data: &[u8]) -> PalResult<Self::Key> {
         Ok(1)
     }
 
     fn aead_encrypt(
         &self,
-        _io: &impl SpdmPalIo,
         _key: &Self::Key,
         _spdm_version: u8,
         _seq: u64,
@@ -706,7 +658,6 @@ impl SpdmPalSessionCrypto for TestPal {
 
     fn aead_decrypt(
         &self,
-        _io: &impl SpdmPalIo,
         _key: &Self::Key,
         _spdm_version: u8,
         seq: u64,
