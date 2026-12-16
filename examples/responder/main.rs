@@ -14,10 +14,11 @@
 
 //! Host SPDM responder proof-of-concept.
 //!
-//! Runs the `spdm-stack` responder against the DMTF `spdm-emu` over TCP
-//! (SOCKET_TRANSPORT_TYPE_NONE). All platform behaviour is supplied by a single
+//! Runs the `spdm-stack` responder against the DMTF `spdm-emu` over TCP, with
+//! spdm-emu's NONE transport, or with its MCTP transport (`--trans mctp`),
+//! which also carries secured messages. All platform behaviour is supplied by a single
 //! [`HostPal`] that carries the socket transport internally and uses host crypto
-//! (sha2 / p384 / rand). VDM is served by [`LenVdm`], which answers any DMTF-ID
+//! (sha2 / p384 / hkdf / hmac / aes-gcm / rand). VDM is served by [`LenVdm`], which answers any DMTF-ID
 //! request with the length of its payload, so `poc-requester --large-request`
 //! exercises chunked requests end to end.
 
@@ -33,7 +34,7 @@ use spdm_traits::{
     PalResult, SpdmPalAlloc, SpdmPalIo, SpdmVdmBackend, VdmRegistry, VdmResponse, VdmResponseBuffer,
 };
 
-use pal::HostPal;
+use pal::{HostPal, SocketTransport};
 
 const DEFAULT_PORT: u16 = 2323;
 
@@ -129,7 +130,7 @@ impl SpdmVdmBackend for LenVdm {
 }
 
 fn main() {
-    let port = parse_port();
+    let (port, transport) = parse_args();
 
     let listener = match TcpListener::bind(("0.0.0.0", port)) {
         Ok(l) => l,
@@ -149,7 +150,7 @@ fn main() {
                     .unwrap_or_else(|_| "<unknown>".into());
                 println!("[poc] client connected: {peer}");
 
-                let pal = HostPal::new(stream);
+                let pal = HostPal::new(stream, transport);
                 let mut stack: SpdmStack<HostPal, 1, LenVdm> =
                     SpdmStack::with_vdm_backend(pal, LenVdm::default());
                 match stack.run() {
@@ -162,21 +163,36 @@ fn main() {
     }
 }
 
-fn parse_port() -> u16 {
+fn parse_args() -> (u16, SocketTransport) {
+    let mut port = DEFAULT_PORT;
+    let mut transport = SocketTransport::None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-p" | "--port" => {
                 if let Some(v) = args.next() {
-                    if let Ok(p) = v.parse() {
-                        return p;
+                    match v.parse() {
+                        Ok(p) => port = p,
+                        Err(_) => {
+                            eprintln!("[poc] invalid port: {v}");
+                            std::process::exit(1);
+                        }
                     }
-                    eprintln!("[poc] invalid port: {v}");
-                    std::process::exit(1);
                 }
             }
+            "--trans" => match args.next().as_deref() {
+                Some("none" | "NONE") => transport = SocketTransport::None,
+                Some("mctp" | "MCTP") => transport = SocketTransport::Mctp,
+                v => {
+                    eprintln!("[poc] invalid transport: {v:?}");
+                    std::process::exit(1);
+                }
+            },
             "-h" | "--help" => {
-                println!("usage: poc-responder [--port <PORT>]  (default {DEFAULT_PORT})");
+                println!(
+                    "usage: poc-responder [--port <PORT>] [--trans none|mctp]  \
+                     (default {DEFAULT_PORT}, none)"
+                );
                 std::process::exit(0);
             }
             other => {
@@ -185,5 +201,5 @@ fn parse_port() -> u16 {
             }
         }
     }
-    DEFAULT_PORT
+    (port, transport)
 }

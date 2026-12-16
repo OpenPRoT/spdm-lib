@@ -71,6 +71,69 @@ jobs:
           (sleep 1; cargo run --example poc-requester -- --port 2323 --root "$GITHUB_WORKSPACE"/spdm-emu/build/bin/ecp384/ca.cert.der)
 
 
+  responder-mctp-session:
+    # Runs libspdm's Requester from spdm-emu against poc-responder over MCTP:
+    # KEY_EXCHANGE, FINISH, requests in the session, and END_SESSION. The
+    # Requester trusts the root in ecp384/ca.cert.der, so the job puts the
+    # example's demo CA there.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        spdm_version: ["1.2", "1.3"]
+    steps:
+      - name: Cache spdm-emu build output
+        id: cache-spdm-emu
+        uses: actions/cache@v5
+        with:
+          path: ${{ github.workspace }}/spdm-emu/build
+          key: spdm_emu-${{ env.SPDM_EMU_REF }}-${{ runner.os }}-${{ env.CACHE_INVALIDATOR }}
+
+      - name: Checkout DMTF spdm-emu
+        if: ${{ steps.cache-spdm-emu.outputs.cache-hit != 'true' }}
+        uses: actions/checkout@v4
+        with:
+          repository: DMTF/spdm-emu
+          ref: ${{ env.SPDM_EMU_REF }}
+          submodules: recursive
+          path: spdm-emu
+
+      - name: Build spdm-emu
+        if: ${{ steps.cache-spdm-emu.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt install -y build-essential
+          cd "$GITHUB_WORKSPACE"/spdm-emu
+          mkdir build -p && cd build
+          cmake -DARCH=x64 -DTOOLCHAIN=GCC -DTARGET=Debug -DCRYPTO=openssl ..
+          make copy_sample_key
+          make -j
+
+      - uses: actions/checkout@v4
+        with:
+          path: spdm-lib
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "spdm-lib"
+      - name: Cargo Build
+        run: |
+          cd spdm-lib
+          cargo build --example poc-responder
+      - name: Run a session over MCTP
+        run: |
+          cd spdm-lib
+          cargo run --example poc-responder -- --port 2323 --trans mctp &
+          sleep 1
+          cp -r "$GITHUB_WORKSPACE"/spdm-emu/build/bin "$RUNNER_TEMP"/requester
+          cp examples/certs/demo-ca.cert.der "$RUNNER_TEMP"/requester/ecp384/ca.cert.der
+          cd "$RUNNER_TEMP"/requester
+          ./spdm_requester_emu --trans MCTP --ver ${{ matrix.spdm_version }} \
+            --cap CERT,CHAL,ENCRYPT,MAC,KEY_EX,CHUNK --hash SHA_384 --meas_hash SHA_384 \
+            --asym ECDSA_P384 --dhe SECP_384_R1 --aead AES_256_GCM \
+            --exe_conn VCA,DIGEST,CERT,CHAL,MEAS --exe_session KEY_EX,MEAS,DIGEST,CERT \
+            | tee requester.log
+          grep -q "libspdm_stop_session - 0" requester.log
+
   chunked-messages:
     # Runs the two PoC examples against each other. No spdm-emu Responder accepts
     # the example's VENDOR_DEFINED request, so this is the only coverage of the
