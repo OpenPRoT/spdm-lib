@@ -284,6 +284,20 @@ impl<K: Clone> KeySchedule<K> {
         Ok(pal.hmac(key, data, out))
     }
 
+    /// The sequence number that the next [`Self::encrypt`] or
+    /// [`Self::decrypt`] with `key_type` uses.
+    ///
+    /// Returns `INVARIANT` if `key_type` is not an AEAD key.
+    pub fn sequence_number(&self, key_type: SessionKeyType) -> PalResult<u64> {
+        match key_type {
+            SessionKeyType::RequestHandshakeKey => Ok(self.handshake_ctx.request_seq),
+            SessionKeyType::ResponseHandshakeKey => Ok(self.handshake_ctx.response_seq),
+            SessionKeyType::RequestDataKey => Ok(self.data_ctx.request_seq),
+            SessionKeyType::ResponseDataKey => Ok(self.data_ctx.response_seq),
+            _ => Err(spdm_errors::codes::INVARIANT),
+        }
+    }
+
     /// Encrypt with the appropriate session key.
     #[allow(clippy::too_many_arguments)]
     pub fn encrypt<P: SpdmPalSessionCrypto<Key = K>>(

@@ -19,15 +19,16 @@ extern crate std;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use spdm_codec::{
-    AsymAlgos, CapFlags, ChunkGetReqBodyV13, ChunkGetReqBodyV14, ChunkSenderBody, HashAlgos,
-    ReqRespCode, SpdmMsgHdrPdu, SpdmVersion, WireWriter, AES_256_GCM_TAG_SIZE,
-    CHUNK_ATTR_LAST_CHUNK, LARGE_MESSAGE_SIZE_FIELD_SIZE, SECURED_MSG_HDR_SIZE,
+    secured_message_header_size, AsymAlgos, CapFlags, ChunkGetReqBodyV13, ChunkGetReqBodyV14,
+    ChunkSenderBody, HashAlgos, ReqRespCode, SecuredMessageHeader, SpdmMsgHdrPdu, SpdmVersion,
+    WireWriter, AES_256_GCM_TAG_SIZE, APP_DATA_LENGTH_SIZE, CHUNK_ATTR_LAST_CHUNK,
+    LARGE_MESSAGE_SIZE_FIELD_SIZE,
 };
 use spdm_errors::{PalErrorCode, PalResult};
 use spdm_traits::{
-    MeasurementInfo, Milliseconds, SigningInput, SpdmPalAlloc, SpdmPalAsymAlgo, SpdmPalCertStore,
-    SpdmPalHash, SpdmPalHashAlgo, SpdmPalIo, SpdmPalIoKind, SpdmPalIoTransport,
-    SpdmPalMeasurements, SpdmPalSessionCrypto, SPDM_NONCE_LEN,
+    MeasurementInfo, Milliseconds, SecuredMessageBinding, SigningInput, SpdmPalAlloc,
+    SpdmPalAsymAlgo, SpdmPalCertStore, SpdmPalHash, SpdmPalHashAlgo, SpdmPalIo, SpdmPalIoKind,
+    SpdmPalIoTransport, SpdmPalMeasurements, SpdmPalSessionCrypto, SPDM_NONCE_LEN,
 };
 use std::boxed::Box;
 use std::cell::{Cell, RefCell};
@@ -119,6 +120,7 @@ pub struct TestPal {
     pub send_len_alignment: usize,
     pub mtu: usize,
     pub secure_message_supported: bool,
+    pub secured_message_binding: SecuredMessageBinding,
     pub large_buffered_msg_capacity: usize,
     pub max_inbound_spdm_request_size: usize,
     pub supported_slots: u8,
@@ -175,6 +177,7 @@ impl Default for TestPal {
             send_len_alignment: 1,
             mtu: 1024,
             secure_message_supported: true,
+            secured_message_binding: SecuredMessageBinding::PciDoe,
             large_buffered_msg_capacity: 1024,
             max_inbound_spdm_request_size: 1024,
             supported_slots: u8::MAX,
@@ -271,6 +274,10 @@ impl SpdmPalIoTransport for TestPal {
 
     fn secure_message_supported(&self) -> bool {
         self.secure_message_supported
+    }
+
+    fn secured_message_binding(&self) -> SecuredMessageBinding {
+        self.secured_message_binding
     }
 
     fn header_size(&self) -> usize {
@@ -783,22 +790,52 @@ pub fn chunk_send_request_v(
     req
 }
 
+/// A secured message under the `PciDoe` binding, the default of
+/// [`TestPal`], with sequence number 0 and `spdm_msg` as its application data.
 pub fn secured_io(session_id: u32, spdm_msg: &[u8]) -> TestIo {
-    let plaintext_len = size_of::<u16>() + spdm_msg.len();
-    let mut req = Vec::with_capacity(SECURED_MSG_HDR_SIZE + plaintext_len + AES_256_GCM_TAG_SIZE);
-    req.extend_from_slice(&session_id.to_le_bytes());
-    req.extend_from_slice(&((plaintext_len + AES_256_GCM_TAG_SIZE) as u16).to_le_bytes());
-    req.extend_from_slice(&(spdm_msg.len() as u16).to_le_bytes());
-    req.extend_from_slice(spdm_msg);
+    secured_record(SecuredMessageBinding::PciDoe, session_id, 0, spdm_msg, &[])
+}
+
+/// A secured message under `binding` that carries `app_data` and then
+/// `random_data`. [`TestPal`] does not encrypt, so the plaintext is sent as
+/// it is, with a zero tag.
+pub fn secured_record(
+    binding: SecuredMessageBinding,
+    session_id: u32,
+    sequence_number: u64,
+    app_data: &[u8],
+    random_data: &[u8],
+) -> TestIo {
+    let plaintext_len = APP_DATA_LENGTH_SIZE + app_data.len() + random_data.len();
+    let mut req = vec![0u8; secured_message_header_size(binding)];
+    SecuredMessageHeader {
+        session_id,
+        sequence_number,
+        length: (plaintext_len + AES_256_GCM_TAG_SIZE) as u16,
+    }
+    .encode(binding, &mut req)
+    .unwrap();
+    req.extend_from_slice(&(app_data.len() as u16).to_le_bytes());
+    req.extend_from_slice(app_data);
+    req.extend_from_slice(random_data);
     req.extend_from_slice(&[0u8; AES_256_GCM_TAG_SIZE]);
     TestIo::secured(req)
 }
 
+/// The SPDM message in the secured response `rsp` under the `PciDoe` binding.
 pub fn secured_spdm_response(rsp: &[u8]) -> &[u8] {
-    let len_start = SECURED_MSG_HDR_SIZE;
-    let msg_start = len_start + size_of::<u16>();
-    let msg_len = u16::from_le_bytes(rsp[len_start..msg_start].try_into().unwrap()) as usize;
-    &rsp[msg_start..msg_start + msg_len]
+    secured_app_data(SecuredMessageBinding::PciDoe, rsp).1
+}
+
+/// The header and the application data of the secured message `rsp` under
+/// `binding`, which [`TestPal`] does not encrypt.
+pub fn secured_app_data(
+    binding: SecuredMessageBinding,
+    rsp: &[u8],
+) -> (SecuredMessageHeader, &[u8]) {
+    let (header, rest) = SecuredMessageHeader::decode(rsp, binding).unwrap();
+    let (len, rest) = rest.split_first_chunk::<APP_DATA_LENGTH_SIZE>().unwrap();
+    (header, &rest[..u16::from_le_bytes(*len) as usize])
 }
 
 pub fn negotiated_state(version: SpdmVersion) -> ConnectionState<TestHashState, Vec<u8>> {
