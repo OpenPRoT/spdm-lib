@@ -34,12 +34,15 @@ use spdm_traits::{MeasurementInfo, SpdmPal};
 
 use alloc::AllocStats;
 use certs::CertState;
+pub use transport::SocketTransport;
 
 /// Host platform abstraction layer.
 pub struct HostPal {
     /// spdm-emu socket, behind a `RefCell` because `recv_request`/`send_response`
     /// take `&self` (the stack keeps an `Io` borrow alive across the call pair).
     pub(crate) stream: RefCell<TcpStream>,
+    /// The transport that spdm-emu runs over the socket.
+    pub(crate) transport: SocketTransport,
     /// Static DER cert chain + P-384 signing key.
     pub(crate) certs: CertState,
     /// Fixed measurement table.
@@ -50,9 +53,10 @@ pub struct HostPal {
 
 impl HostPal {
     /// Builds a PAL bound to an accepted spdm-emu connection.
-    pub fn new(stream: TcpStream) -> Self {
+    pub fn new(stream: TcpStream, transport: SocketTransport) -> Self {
         Self {
             stream: RefCell::new(stream),
+            transport,
             certs: CertState::new(),
             measurements: meas::measurement_table(),
             stats: AllocStats::default(),

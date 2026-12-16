@@ -39,8 +39,11 @@ spdm-codec = { workspace = true }
 spdm-crypto = { workspace = true }
 spdm-errors = { workspace = true }
 sha2 = "0.10"
-p384 = { version = "0.13", features = ["ecdsa", "pem"] }
+p384 = { version = "0.13", features = ["ecdh", "ecdsa", "pem"] }
 rand = "0.8"
+hkdf = "0.12"
+hmac = "0.12"
+aes-gcm = "0.10"
 der = "0.8"
 x509-cert = "0.3.0-rc.4"
 signature = "2"

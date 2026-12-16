@@ -12,14 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! spdm-emu TCP socket transport (SOCKET_TRANSPORT_TYPE_NONE).
+//! spdm-emu TCP socket transport, in NONE or MCTP mode.
 //!
 //! Implements the `SpdmPalIoTransport` / `SpdmPalIo` traits.
 //!
 //! Wire framing (DMTF spdm-emu common protocol): every message is a 12-byte
 //! big-endian header `{ command:u32, transport_type:u32, payload_size:u32 }`
 //! followed by `payload_size` bytes. In NONE mode the payload is the raw SPDM
-//! message with no additional transport header, so `header_size()` is 0.
+//! message, so `header_size()` is 0, and there are no secured messages. In
+//! MCTP mode the payload starts with the MCTP message type: 0x05 for SPDM
+//! (DSP0275 1.0.2) and 0x06 for a secured message (DSP0276 1.1.1), so
+//! `header_size()` is 1.
 
 use std::io::{Read, Write};
 use std::sync::OnceLock;
@@ -38,8 +41,20 @@ const CMD_CLIENT_HELLO: u32 = 0x0000_0003;
 const CMD_STOP: u32 = 0x0000_0004;
 const CMD_TEST: u32 = 0x0000_DEAD;
 
-// spdm-emu transport type: NONE (raw SPDM payload, no MCTP/DOE header).
-const TRANSPORT_TYPE_NONE: u32 = 0x0000_0000;
+const MCTP_MSG_TYPE_SPDM: u8 = 0x05;
+const MCTP_MSG_TYPE_SECURED_SPDM: u8 = 0x06;
+
+/// The transport that spdm-emu runs over the socket (its `--trans` option).
+/// The value is the transport type field of the socket header
+/// (spdm_emu_common/command.h).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SocketTransport {
+    /// The payload is the SPDM message.
+    None = 0,
+    /// The payload is an MCTP message: its type, then its body.
+    Mctp = 1,
+}
 
 const SOCKET_HDR_LEN: usize = 12;
 
@@ -123,15 +138,15 @@ fn log_spdm(dir: &str, msg: &[u8]) {
     println!("[poc]      {}", hex_preview(msg, 16));
 }
 
-/// A received SPDM request frame (NONE mode: payload is pure SPDM).
+/// A received SPDM request, without its transport header.
 pub struct HostIo {
+    kind: SpdmPalIoKind,
     data: Vec<u8>,
 }
 
 impl SpdmPalIo for HostIo {
     fn kind(&self) -> SpdmPalIoKind {
-        // NONE mode carries only plain SPDM messages.
-        SpdmPalIoKind::Message
+        self.kind
     }
 
     fn request(&self) -> &[u8] {
@@ -163,7 +178,7 @@ impl HostPal {
 
         let mut hdr = [0u8; SOCKET_HDR_LEN];
         hdr[0..4].copy_from_slice(&command.to_be_bytes());
-        hdr[4..8].copy_from_slice(&TRANSPORT_TYPE_NONE.to_be_bytes());
+        hdr[4..8].copy_from_slice(&(self.transport as u32).to_be_bytes());
         hdr[8..12].copy_from_slice(&(payload.len() as u32).to_be_bytes());
 
         stream.write_all(&hdr).map_err(|_| INVARIANT)?;
@@ -179,16 +194,21 @@ impl SpdmPalIoTransport for HostPal {
     type Io<'a> = HostIo;
 
     fn secure_message_supported(&self) -> bool {
-        false
+        self.transport == SocketTransport::Mctp
     }
 
     fn secured_message_binding(&self) -> SecuredMessageBinding {
-        // NONE mode carries no secured messages.
-        SecuredMessageBinding::PciDoe
+        match self.transport {
+            SocketTransport::None => SecuredMessageBinding::PciDoe,
+            SocketTransport::Mctp => SecuredMessageBinding::Mctp,
+        }
     }
 
     fn header_size(&self) -> usize {
-        0
+        match self.transport {
+            SocketTransport::None => 0,
+            SocketTransport::Mctp => 1,
+        }
     }
 
     fn mtu(&self) -> usize {
@@ -217,8 +237,29 @@ impl SpdmPalIoTransport for HostPal {
                         self.send_frame(CMD_NORMAL, &[])?;
                         continue;
                     }
-                    log_spdm("<- req", &payload);
-                    return Ok(HostIo { data: payload });
+                    let (kind, data) = match self.transport {
+                        SocketTransport::None => (SpdmPalIoKind::Message, payload),
+                        SocketTransport::Mctp => match payload.split_first() {
+                            Some((&MCTP_MSG_TYPE_SPDM, data)) => {
+                                (SpdmPalIoKind::Message, data.to_vec())
+                            }
+                            Some((&MCTP_MSG_TYPE_SECURED_SPDM, data)) => {
+                                (SpdmPalIoKind::SecuredMessage, data.to_vec())
+                            }
+                            _ => {
+                                println!("[poc] socket: not an SPDM MCTP message, ignoring it");
+                                self.send_frame(CMD_NORMAL, &[])?;
+                                continue;
+                            }
+                        },
+                    };
+                    match kind {
+                        SpdmPalIoKind::Message => log_spdm("<- req", &data),
+                        SpdmPalIoKind::SecuredMessage => {
+                            println!("[poc] <- req  secured message ({} bytes)", data.len())
+                        }
+                    }
+                    return Ok(HostIo { kind, data });
                 }
                 CMD_TEST => {
                     // spdm-emu handshake ("Client Hello!" -> "Server Hello!").
@@ -247,11 +288,27 @@ impl SpdmPalIoTransport for HostPal {
     fn send_response(
         &self,
         _io: &Self::Io<'_>,
-        _kind: SpdmPalIoKind,
+        kind: SpdmPalIoKind,
         msg: &mut [u8],
     ) -> PalResult<()> {
-        // header_size() == 0, so `msg` is the raw SPDM payload.
-        log_spdm("-> rsp", msg);
+        // `msg` starts with header_size() bytes for the transport header.
+        let body = match self.transport {
+            SocketTransport::None => &*msg,
+            SocketTransport::Mctp => {
+                let (msg_type, body) = msg.split_first_mut().ok_or(INVARIANT)?;
+                *msg_type = match kind {
+                    SpdmPalIoKind::Message => MCTP_MSG_TYPE_SPDM,
+                    SpdmPalIoKind::SecuredMessage => MCTP_MSG_TYPE_SECURED_SPDM,
+                };
+                &*body
+            }
+        };
+        match kind {
+            SpdmPalIoKind::Message => log_spdm("-> rsp", body),
+            SpdmPalIoKind::SecuredMessage => {
+                println!("[poc] -> rsp  secured message ({} bytes)", body.len())
+            }
+        }
         self.send_frame(CMD_NORMAL, msg)
     }
 }
