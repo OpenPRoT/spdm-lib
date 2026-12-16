@@ -27,9 +27,10 @@
 //! itself is unaware of the phase.
 
 use spdm_codec::{
-    encode_aad, AeadAlgos, AsymAlgos, CapFlags, DheAlgos, HashAlgos, KeyScheduleAlgos,
-    MeasHashAlgos, MeasSpec, OtherParamSupport, PqcAsymAlgos, ReqRespCode, SecuredMessageHeader,
-    SpdmMsgHdrPdu, SpdmVersion, AES_256_GCM_TAG_SIZE, SECURED_MSG_HDR_SIZE,
+    partial_sequence_number, secured_message_header_size, AeadAlgos, AsymAlgos, CapFlags, DheAlgos,
+    HashAlgos, KeyScheduleAlgos, MeasHashAlgos, MeasSpec, OtherParamSupport, PqcAsymAlgos,
+    ReqRespCode, SecuredMessageHeader, SpdmMsgHdrPdu, SpdmVersion, AES_256_GCM_TAG_SIZE,
+    APP_DATA_LENGTH_SIZE,
 };
 use spdm_traits::SpdmPalAlloc;
 use spdm_traits::*;
@@ -752,8 +753,9 @@ fn handle_secured_request<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSI
     let req = io.request();
 
     // Parse session_id from the secured message header.
-    let (hdr, _) = SecuredMessageHeader::ref_from_prefix(req).map_err(|_| SPDM_INVALID_REQUEST)?;
-    let session_id = hdr.session_id_u32();
+    let (hdr, _) = SecuredMessageHeader::decode(req, pal.secured_message_binding())
+        .map_err(|_| SPDM_INVALID_REQUEST)?;
+    let session_id = hdr.session_id;
     if sessions.find(session_id).is_none() {
         return Ok(None);
     }
@@ -808,11 +810,12 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
 ) -> SpdmResult<PalBytes<'a, Pal>> {
     let req = io.request();
     let version = state.version;
+    let binding = pal.secured_message_binding();
 
     // ── Parse secured message envelope ──────────────────────────────
     let (hdr, payload) =
-        SecuredMessageHeader::ref_from_prefix(req).map_err(|_| SPDM_INVALID_REQUEST)?;
-    let length = hdr.length_u16() as usize;
+        SecuredMessageHeader::decode(req, binding).map_err(|_| SPDM_INVALID_REQUEST)?;
+    let length = hdr.length as usize;
 
     // length = ciphertext_len + tag_len
     if payload.len() < length || length < AES_256_GCM_TAG_SIZE {
@@ -830,13 +833,20 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
     };
 
     let aad = req
-        .get(..SECURED_MSG_HDR_SIZE)
+        .get(..secured_message_header_size(binding))
         .ok_or(SPDM_INVALID_REQUEST)?;
 
     // ── Decrypt ─────────────────────────────────────────────────────
     let mut plaintext = pal.alloc_bytes(io, ct_len)?;
     {
         let session = sessions.find_mut(session_id).ok_or(SPDM_UNSPECIFIED)?;
+        let sequence_number = session
+            .key_schedule
+            .sequence_number(decrypt_key_type)
+            .map_err(|_| SPDM_UNSPECIFIED)?;
+        if hdr.sequence_number != partial_sequence_number(sequence_number, binding) {
+            return Err(SPDM_DECRYPT_ERROR);
+        }
         if session
             .key_schedule
             .decrypt(
@@ -855,15 +865,16 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
         }
     }
 
-    // ── Parse app_data_length + spdm_msg ────────────────────────────
-    if ct_len < 2 {
-        return Err(SPDM_INVALID_REQUEST);
-    }
-    let app_data_len = u16::from_le_bytes([plaintext[0], plaintext[1]]) as usize;
-    if app_data_len + 2 != ct_len {
-        return Err(SPDM_INVALID_REQUEST);
-    }
-    let spdm_msg = &plaintext[2..2 + app_data_len];
+    // ── Parse app_data_length + app_data + random_data ──────────────
+    let (app_data_len, rest) = plaintext
+        .split_first_chunk::<APP_DATA_LENGTH_SIZE>()
+        .ok_or(SPDM_INVALID_REQUEST)?;
+    let app_data_len = u16::from_le_bytes(*app_data_len) as usize;
+    // Random data fills the rest of the plaintext.
+    let app_data = rest.get(..app_data_len).ok_or(SPDM_INVALID_REQUEST)?;
+    let spdm_msg = app_data
+        .strip_prefix(binding.app_data_header())
+        .ok_or(SPDM_INVALID_REQUEST)?;
 
     // ── Dispatch on SPDM code ───────────────────────────────────────
     let (spdm_hdr, _) =
@@ -1043,30 +1054,45 @@ fn encrypt_secured_spdm_response<'a, Pal: SpdmPal>(
     key_type: SessionKeyType,
     spdm_response: &[u8],
 ) -> SpdmResult<PalBytes<'a, Pal>> {
-    let rsp_pt_len = 2 + spdm_response.len();
+    let binding = pal.secured_message_binding();
+    let app_data_header = binding.app_data_header();
+    let app_data_len = app_data_header.len() + spdm_response.len();
+    let rsp_pt_len = APP_DATA_LENGTH_SIZE + app_data_len;
     let rsp_ct_len = rsp_pt_len;
     let rsp_length_len = rsp_ct_len + AES_256_GCM_TAG_SIZE;
-    if rsp_length_len > u16::MAX as usize {
-        return Err(SPDM_UNSPECIFIED);
-    }
+    let rsp_length = u16::try_from(rsp_length_len).map_err(|_| SPDM_UNSPECIFIED)?;
 
     let mut rsp_plaintext = pal.alloc_bytes(io, rsp_pt_len)?;
     let (len, body) = rsp_plaintext
-        .split_first_chunk_mut::<2>()
+        .split_first_chunk_mut::<APP_DATA_LENGTH_SIZE>()
         .ok_or(SPDM_UNSPECIFIED)?;
-    *len = (spdm_response.len() as u16).to_le_bytes();
-    copy_exact(body, spdm_response).map_err(|_| SPDM_UNSPECIFIED)?;
+    // `rsp_length` fits in a u16, so `app_data_len` does too.
+    *len = (app_data_len as u16).to_le_bytes();
+    let (header_out, msg_out) = body
+        .split_at_mut_checked(app_data_header.len())
+        .ok_or(SPDM_UNSPECIFIED)?;
+    copy_exact(header_out, app_data_header).map_err(|_| SPDM_UNSPECIFIED)?;
+    copy_exact(msg_out, spdm_response).map_err(|_| SPDM_UNSPECIFIED)?;
 
-    let rsp_length = rsp_length_len as u16;
-    let wire_body_len = SECURED_MSG_HDR_SIZE + rsp_length_len;
-    let raw_len = pal.header_size() + wire_body_len;
+    let header_size = secured_message_header_size(binding);
+    let raw_len = pal.header_size() + header_size + rsp_length_len;
     let mut buf = alloc_padded(pal, io, raw_len).map_err(|_| SPDM_UNSPECIFIED)?;
     let hdr_off = pal.header_size();
     let wire = buf.get_mut(hdr_off..raw_len).ok_or(SPDM_UNSPECIFIED)?;
     let (rsp_aad, body) = wire
-        .split_first_chunk_mut::<SECURED_MSG_HDR_SIZE>()
+        .split_at_mut_checked(header_size)
         .ok_or(SPDM_UNSPECIFIED)?;
-    encode_aad(session_id, rsp_length, rsp_aad).map_err(|_| SPDM_UNSPECIFIED)?;
+    let sequence_number = session
+        .key_schedule
+        .sequence_number(key_type)
+        .map_err(|_| SPDM_UNSPECIFIED)?;
+    SecuredMessageHeader {
+        session_id,
+        sequence_number,
+        length: rsp_length,
+    }
+    .encode(binding, rsp_aad)
+    .map_err(|_| SPDM_UNSPECIFIED)?;
     let (rsp_ct, tag_out) = body.split_at_mut(rsp_ct_len);
 
     let (rsp_written, rsp_tag) = session

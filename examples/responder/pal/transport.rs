@@ -26,7 +26,9 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use spdm_errors::{codes::INVARIANT, PalErrorCode, PalResult};
-use spdm_traits::{Milliseconds, SpdmPalIo, SpdmPalIoKind, SpdmPalIoTransport};
+use spdm_traits::{
+    Milliseconds, SecuredMessageBinding, SpdmPalIo, SpdmPalIoKind, SpdmPalIoTransport,
+};
 
 use super::HostPal;
 
@@ -178,6 +180,11 @@ impl SpdmPalIoTransport for HostPal {
 
     fn secure_message_supported(&self) -> bool {
         false
+    }
+
+    fn secured_message_binding(&self) -> SecuredMessageBinding {
+        // NONE mode carries no secured messages.
+        SecuredMessageBinding::PciDoe
     }
 
     fn header_size(&self) -> usize {

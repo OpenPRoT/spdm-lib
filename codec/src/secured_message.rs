@@ -12,173 +12,195 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Secured SPDM message framing.
+//! Secured SPDM message framing (DSP0277 1.1.1 section 4.1).
 //!
 //! Wire layout:
 //! ```text
-//! [ session_id(4) | length(2) | encrypted_data(N) | tag(16) ]
+//! [ session_id(4) | sequence_number(S) | length(2) | encrypted_data(N) | tag(16) ]
 //! ```
 //!
 //! Plaintext inside `encrypted_data`:
 //! ```text
-//! [ app_data_length(2) | app_data(M) ]
+//! [ app_data_length(2) | app_data(M) | random_data(R) ]
 //! ```
 //!
-//! AAD = `session_id(4) || length(2)` (no sequence number on wire).
+//! AAD = `session_id(4) || sequence_number(S) || length(2)`.
+//!
+//! The transport binding sets `S` and what `app_data` holds before the SPDM
+//! message; see [`SecuredMessageBinding`].
 
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+use spdm_traits::SecuredMessageBinding;
 
 use crate::WireError;
 
 /// AES-256-GCM authentication tag size.
 pub const AES_256_GCM_TAG_SIZE: usize = 16;
 
-/// Secured message header size (session_id + length).
-pub const SECURED_MSG_HDR_SIZE: usize = 6;
+/// Size of the Application Data Length field at the start of the plaintext.
+pub const APP_DATA_LENGTH_SIZE: usize = 2;
 
-/// Secured message header (session_id + length), parsed from
-/// incoming secured messages.
-#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Copy, Clone, Debug)]
-#[repr(C)]
-pub struct SecuredMessageHeader {
-    pub session_id: [u8; 4],
-    pub length: [u8; 2],
+const SESSION_ID_SIZE: usize = 4;
+const LENGTH_SIZE: usize = 2;
+
+/// Size of the clear-text header (session ID, sequence number and length)
+/// of a secured message under `binding`. The header is also the AAD.
+pub const fn secured_message_header_size(binding: SecuredMessageBinding) -> usize {
+    SESSION_ID_SIZE + binding.sequence_number_size() + LENGTH_SIZE
 }
 
-const _: () = assert!(core::mem::size_of::<SecuredMessageHeader>() == SECURED_MSG_HDR_SIZE);
+/// The low-order bytes of `sequence_number` that a secured message under
+/// `binding` carries, as [`SecuredMessageHeader::decode`] returns them.
+pub const fn partial_sequence_number(sequence_number: u64, binding: SecuredMessageBinding) -> u64 {
+    match binding {
+        SecuredMessageBinding::Mctp => sequence_number & 0xFFFF,
+        SecuredMessageBinding::PciDoe => 0,
+    }
+}
+
+/// The clear-text header of a secured message.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SecuredMessageHeader {
+    /// The session ID.
+    pub session_id: u32,
+    /// The sequence number field. When decoded, it holds the bytes the
+    /// message carries, zero-extended. When encoded, only its low-order
+    /// bytes are written.
+    pub sequence_number: u64,
+    /// The length of the encrypted data and the tag.
+    pub length: u16,
+}
 
 impl SecuredMessageHeader {
-    /// Session ID as u32 (little-endian).
-    #[inline]
-    pub fn session_id_u32(&self) -> u32 {
-        u32::from_le_bytes(self.session_id)
+    /// Decodes the header at the start of `buf` under `binding`.
+    ///
+    /// Returns the header and the bytes after it. Does not check `length`
+    /// against the bytes after the header.
+    pub fn decode(buf: &[u8], binding: SecuredMessageBinding) -> Result<(Self, &[u8]), WireError> {
+        let (session_id, rest) = buf
+            .split_first_chunk::<SESSION_ID_SIZE>()
+            .ok_or(WireError)?;
+        let (sequence, rest) = rest
+            .split_at_checked(binding.sequence_number_size())
+            .ok_or(WireError)?;
+        let (length, rest) = rest.split_first_chunk::<LENGTH_SIZE>().ok_or(WireError)?;
+        let mut sequence_number = [0u8; 8];
+        for (dst, src) in sequence_number.iter_mut().zip(sequence) {
+            *dst = *src;
+        }
+        Ok((
+            Self {
+                session_id: u32::from_le_bytes(*session_id),
+                sequence_number: u64::from_le_bytes(sequence_number),
+                length: u16::from_le_bytes(*length),
+            },
+            rest,
+        ))
     }
 
-    /// Length field as u16 (little-endian).
-    /// This is `encrypted_data_len + tag_len`.
-    #[inline]
-    pub fn length_u16(&self) -> u16 {
-        u16::from_le_bytes(self.length)
+    /// Encodes the header into the start of `out` under `binding`.
+    ///
+    /// Returns the number of bytes written. Leaves `out` unchanged if it is
+    /// shorter than the header.
+    pub fn encode(
+        &self,
+        binding: SecuredMessageBinding,
+        out: &mut [u8],
+    ) -> Result<usize, WireError> {
+        let size = secured_message_header_size(binding);
+        let header = out.get_mut(..size).ok_or(WireError)?;
+        let (session_id, rest) = header
+            .split_first_chunk_mut::<SESSION_ID_SIZE>()
+            .ok_or(WireError)?;
+        let (sequence, length) = rest
+            .split_at_mut_checked(binding.sequence_number_size())
+            .ok_or(WireError)?;
+        let length = length.first_chunk_mut::<LENGTH_SIZE>().ok_or(WireError)?;
+        *session_id = self.session_id.to_le_bytes();
+        for (dst, src) in sequence.iter_mut().zip(self.sequence_number.to_le_bytes()) {
+            *dst = src;
+        }
+        *length = self.length.to_le_bytes();
+        Ok(size)
     }
-}
-
-/// Encode the AAD (Associated Authenticated Data) for AEAD.
-///
-/// AAD = session_id(4, LE) || length(2, LE).
-pub fn encode_aad(session_id: u32, length: u16, out: &mut [u8]) -> Result<(), WireError> {
-    let (header, _) = SecuredMessageHeader::mut_from_prefix(out).map_err(|_| WireError)?;
-    *header = SecuredMessageHeader {
-        session_id: session_id.to_le_bytes(),
-        length: length.to_le_bytes(),
-    };
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const HEADER: SecuredMessageHeader = SecuredMessageHeader {
+        session_id: 0x1234_5678,
+        sequence_number: 0x0102_0304_0506_0708,
+        length: 28,
+    };
+
     #[test]
-    fn test_secured_message_constants() {
+    fn encode_without_sequence_number() {
+        let mut out = [0u8; 6];
         assert_eq!(
-            SECURED_MSG_HDR_SIZE,
-            core::mem::size_of::<SecuredMessageHeader>()
+            HEADER.encode(SecuredMessageBinding::PciDoe, &mut out),
+            Ok(6)
         );
-        assert_eq!(AES_256_GCM_TAG_SIZE, 16);
-    }
-
-    #[test]
-    fn test_secured_header_parse() {
-        // A record carrying 10 bytes of app data, framed by a 2-byte
-        // app_data_length and followed by the tag.
-        let bytes = [
-            0x78, 0x56, 0x34, 0x12, // session_id = 0x12345678 (little-endian)
-            0x1C, 0x00, // length = 28 (little-endian)
-        ];
-        let (hdr, rest) = SecuredMessageHeader::ref_from_prefix(&bytes).unwrap();
-        assert_eq!(hdr.session_id_u32(), 0x1234_5678);
-        assert_eq!(hdr.length_u16(), 28);
-        assert_eq!(
-            hdr.length_u16() as usize,
-            size_of::<u16>() + 10 + AES_256_GCM_TAG_SIZE
-        );
-        assert!(rest.is_empty());
-    }
-
-    #[test]
-    fn test_secured_header_parse_leaves_payload_in_rest() {
-        let mut buf = [0xEEu8; SECURED_MSG_HDR_SIZE + 4];
-        buf[..SECURED_MSG_HDR_SIZE].copy_from_slice(&[0x01, 0x00, 0x00, 0x00, 0x04, 0x00]);
-        let (hdr, rest) = SecuredMessageHeader::ref_from_prefix(&buf).unwrap();
-        assert_eq!(hdr.session_id_u32(), 1);
-        assert_eq!(hdr.length_u16(), 4);
-        assert_eq!(rest, &[0xEE; 4]);
-    }
-
-    #[test]
-    fn test_secured_header_parse_rejects_short() {
-        // One byte short of the header.
-        assert!(SecuredMessageHeader::ref_from_prefix(&[0u8; SECURED_MSG_HDR_SIZE - 1]).is_err());
-        assert!(SecuredMessageHeader::ref_from_prefix(&[]).is_err());
-    }
-
-    #[test]
-    fn test_secured_header_length_not_validated() {
-        // Pins current leniency: the header decodes `length` (0) even though a
-        // valid record needs at least the 16-byte tag, and it does not compare
-        // `length` against the bytes actually present. Callers must do both.
-        let bytes = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
-        let (hdr, _) = SecuredMessageHeader::ref_from_prefix(&bytes).unwrap();
-        assert_eq!(hdr.length_u16(), 0);
-
-        let big = [0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xAA];
-        let (hdr, rest) = SecuredMessageHeader::ref_from_prefix(&big).unwrap();
-        assert_eq!(hdr.length_u16(), u16::MAX);
-        assert_eq!(rest.len(), 1);
-    }
-
-    #[test]
-    fn test_encode_aad_exact_buffer() {
-        let mut out = [0u8; SECURED_MSG_HDR_SIZE];
-        encode_aad(0x1234_5678, 28, &mut out).unwrap();
-        // session_id LE, then length LE (28 = 0x1C).
         assert_eq!(out, [0x78, 0x56, 0x34, 0x12, 0x1C, 0x00]);
     }
 
     #[test]
-    fn test_encode_aad_larger_buffer_only_touches_header() {
-        let mut out = [0xAAu8; SECURED_MSG_HDR_SIZE + 2];
-        encode_aad(0x0000_0001, 0x0100, &mut out).unwrap();
-        // Header written (id = 1, length = 0x0100 -> 00 01); trailing bytes untouched.
-        assert_eq!(out, [0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0xAA, 0xAA]);
+    fn encode_with_mctp_sequence_number() {
+        let mut out = [0xAAu8; 10];
+        assert_eq!(HEADER.encode(SecuredMessageBinding::Mctp, &mut out), Ok(8));
+        // Session ID, the low two bytes of the sequence number, then length;
+        // the bytes after the header are untouched.
+        assert_eq!(
+            out,
+            [0x78, 0x56, 0x34, 0x12, 0x08, 0x07, 0x1C, 0x00, 0xAA, 0xAA]
+        );
     }
 
     #[test]
-    fn test_encode_aad_too_small_leaves_buffer_untouched() {
-        for len in 0..SECURED_MSG_HDR_SIZE {
-            let mut out = [0xAAu8; SECURED_MSG_HDR_SIZE];
-            assert!(encode_aad(1, 2, &mut out[..len]).is_err(), "len {len}");
-            assert_eq!(out, [0xAA; SECURED_MSG_HDR_SIZE], "len {len}");
+    fn decode_mctp_header_returns_partial_sequence_number_and_rest() {
+        let bytes = [0x78, 0x56, 0x34, 0x12, 0x08, 0x07, 0x1C, 0x00, 0xEE];
+        let (hdr, rest) =
+            SecuredMessageHeader::decode(&bytes, SecuredMessageBinding::Mctp).unwrap();
+        assert_eq!(hdr.session_id, 0x1234_5678);
+        assert_eq!(hdr.sequence_number, 0x0708);
+        assert_eq!(hdr.length, 28);
+        assert_eq!(rest, &[0xEE]);
+    }
+
+    #[test]
+    fn partial_sequence_number_keeps_low_bytes() {
+        let n = 0x0102_0304_0506_0708;
+        assert_eq!(partial_sequence_number(n, SecuredMessageBinding::PciDoe), 0);
+        assert_eq!(
+            partial_sequence_number(n, SecuredMessageBinding::Mctp),
+            0x0708
+        );
+    }
+
+    #[test]
+    fn decode_rejects_short_header() {
+        for binding in [SecuredMessageBinding::PciDoe, SecuredMessageBinding::Mctp] {
+            let size = secured_message_header_size(binding);
+            for len in 0..size {
+                assert!(
+                    SecuredMessageHeader::decode(&[0u8; 14][..len], binding).is_err(),
+                    "len {len}"
+                );
+            }
         }
     }
 
     #[test]
-    fn test_encode_aad_extremes_and_roundtrip() {
-        for (id, len) in [
-            (0u32, 0u16),
-            (1, 1),
-            (0x0100_0000, 0x0001), // byte-order check: only the top id byte set
-            (u32::MAX, u16::MAX),
-        ] {
-            let mut out = [0u8; SECURED_MSG_HDR_SIZE];
-            encode_aad(id, len, &mut out).unwrap();
-            let (hdr, _) = SecuredMessageHeader::ref_from_prefix(&out).unwrap();
-            assert_eq!(hdr.session_id_u32(), id);
-            assert_eq!(hdr.length_u16(), len);
+    fn encode_to_short_buffer_leaves_it_unchanged() {
+        for len in 0..8 {
+            let mut out = [0xAAu8; 8];
+            assert!(
+                HEADER
+                    .encode(SecuredMessageBinding::Mctp, &mut out[..len])
+                    .is_err(),
+                "len {len}"
+            );
+            assert_eq!(out, [0xAA; 8], "len {len}");
         }
-
-        let mut out = [0u8; SECURED_MSG_HDR_SIZE];
-        encode_aad(u32::MAX, u16::MAX, &mut out).unwrap();
-        assert_eq!(out, [0xFF; SECURED_MSG_HDR_SIZE]);
     }
 }

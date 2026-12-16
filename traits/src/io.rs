@@ -31,6 +31,42 @@ pub enum SpdmPalIoKind {
     SecuredMessage,
 }
 
+/// How a transport binding frames SPDM secured messages (DSP0277 1.1.1
+/// section 4.1).
+///
+/// DSP0277 leaves two parts of a secured message to the binding: how many
+/// bytes of the sequence number each message carries, and what comes
+/// before the SPDM message in the application data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecuredMessageBinding {
+    /// Secured messages over MCTP (DSP0276 1.1.1 section 5): a 2-byte
+    /// sequence number, and application data that starts with the MCTP
+    /// message type of SPDM (0x05, DSP0275 1.0.2 section 4.5.1).
+    Mctp,
+    /// Secured messages over PCIe DOE: no sequence number, and application
+    /// data that is the SPDM message alone.
+    PciDoe,
+}
+
+impl SecuredMessageBinding {
+    /// The number of low-order bytes of the sequence number, little-endian,
+    /// that each secured message carries after the session ID.
+    pub const fn sequence_number_size(self) -> usize {
+        match self {
+            Self::Mctp => 2,
+            Self::PciDoe => 0,
+        }
+    }
+
+    /// The bytes that come before the SPDM message in the application data.
+    pub const fn app_data_header(self) -> &'static [u8] {
+        match self {
+            Self::Mctp => &[0x05],
+            Self::PciDoe => &[],
+        }
+    }
+}
+
 /// Represents a single received SPDM request and its associated metadata.
 ///
 /// Implementors provide access to the message kind and the raw request payload.
@@ -75,6 +111,12 @@ pub trait SpdmPalIoTransport {
 
     /// Indicates whether this transport supports secured SPDM messages.
     fn secure_message_supported(&self) -> bool;
+
+    /// How this transport frames secured SPDM messages. The stack uses it
+    /// only when [`Self::secure_message_supported`] returns `true`, and reads
+    /// it for each request and each response, so it must return the same
+    /// binding on every call.
+    fn secured_message_binding(&self) -> SecuredMessageBinding;
 
     /// Number of transport-framing header bytes the responder must
     /// reserve at the start of each send buffer. Handlers should

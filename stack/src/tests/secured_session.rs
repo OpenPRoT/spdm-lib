@@ -16,10 +16,13 @@ extern crate std;
 
 use super::*;
 use spdm_codec::{ReqRespCode, SpdmVersion};
-use spdm_traits::{NoVdmBackend, SpdmPalAlloc};
+use spdm_traits::{NoVdmBackend, SecuredMessageBinding, SpdmPalAlloc};
 
 use crate::test_support as support;
-use support::{established_session, secured_io, secured_spdm_response, TestPal};
+use support::{
+    established_session, secured_app_data, secured_io, secured_record, secured_spdm_response,
+    TestPal,
+};
 
 #[test]
 fn replay_authentication_failure_destroys_session_and_rejects_stale_record() {
@@ -255,4 +258,119 @@ fn end_session_ignores_reserved_fields_and_removes_session() {
         );
         assert!(sessions.find(session_id).is_none());
     }
+}
+
+const MCTP: SecuredMessageBinding = SecuredMessageBinding::Mctp;
+const MCTP_MSG_TYPE_SPDM: u8 = 0x05;
+const GET_DIGESTS: [u8; 4] = [0x12, ReqRespCode::GET_DIGESTS.0, 0, 0];
+
+fn mctp_pal() -> TestPal {
+    TestPal {
+        secured_message_binding: MCTP,
+        ..TestPal::default()
+    }
+}
+
+fn mctp_get_digests(session_id: u32, sequence_number: u64, random_data: &[u8]) -> support::TestIo {
+    let mut app_data = std::vec![MCTP_MSG_TYPE_SPDM];
+    app_data.extend_from_slice(&GET_DIGESTS);
+    secured_record(MCTP, session_id, sequence_number, &app_data, random_data)
+}
+
+#[test]
+fn mctp_binding_carries_sequence_number_and_message_type() {
+    let pal = mctp_pal();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    state.transcript.append_vca(&pal, b"VCA").unwrap();
+
+    for sequence_number in 0..3 {
+        let io = mctp_get_digests(session_id, sequence_number, &[0xEE; 7]);
+        let response = handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pal.last_aead_decrypt_sequence.get(), Some(sequence_number));
+
+        let (header, app_data) = secured_app_data(MCTP, &response);
+        assert_eq!(header.session_id, session_id);
+        assert_eq!(header.sequence_number, sequence_number);
+        assert_eq!(app_data[0], MCTP_MSG_TYPE_SPDM);
+        assert_eq!(app_data[2], ReqRespCode::DIGESTS.0);
+    }
+}
+
+#[test]
+fn mctp_binding_compares_low_two_bytes_of_sequence_number() {
+    let pal = mctp_pal();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    state.transcript.append_vca(&pal, b"VCA").unwrap();
+    let session = sessions.find_mut(session_id).unwrap();
+    for _ in 0..0x1_0001 {
+        session
+            .key_schedule
+            .decrypt(
+                &pal,
+                crate::key_schedule::SessionKeyType::RequestDataKey,
+                0x12,
+                &[],
+                &[],
+                &[0; 16],
+                &mut [],
+            )
+            .unwrap();
+    }
+
+    // The record carries 0x0001, the low two bytes of 0x1_0001.
+    let io = mctp_get_digests(session_id, 0x0001, &[]);
+    let response = handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pal.last_aead_decrypt_sequence.get(), Some(0x1_0001));
+    assert_eq!(
+        secured_app_data(MCTP, &response).1[2],
+        ReqRespCode::DIGESTS.0
+    );
+}
+
+#[test]
+fn mctp_binding_wrong_sequence_number_is_a_decrypt_error() {
+    let pal = mctp_pal();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    let io = mctp_get_digests(session_id, 1, &[]);
+
+    let response = handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+        .unwrap()
+        .unwrap();
+    let (_, app_data) = secured_app_data(MCTP, &response);
+    assert_eq!(app_data[2], ReqRespCode::ERROR.0);
+    assert_eq!(app_data[3], crate::error::SPDM_DECRYPT_ERROR.spec_byte());
+    assert_eq!(pal.last_aead_decrypt_sequence.get(), None);
+    assert!(sessions.find(session_id).is_none());
+}
+
+#[test]
+fn mctp_binding_rejects_app_data_without_message_type() {
+    let pal = mctp_pal();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    let io = secured_record(MCTP, session_id, 0, &GET_DIGESTS, &[]);
+
+    let response = handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+        .unwrap()
+        .unwrap();
+    assert_eq!(secured_app_data(MCTP, &response).1[2], ReqRespCode::ERROR.0);
+}
+
+#[test]
+fn app_data_length_past_plaintext_is_rejected() {
+    let pal = TestPal::default();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    let io = secured_io(session_id, &GET_DIGESTS);
+    let mut request = spdm_traits::SpdmPalIo::request(&io).to_vec();
+    // Application Data Length follows the 6-byte header.
+    request[6] += 1;
+    let io = support::TestIo::secured(request);
+
+    let response = handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+        .unwrap()
+        .unwrap();
+    assert_eq!(secured_spdm_response(&response)[1], ReqRespCode::ERROR.0);
 }
