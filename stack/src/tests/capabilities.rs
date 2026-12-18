@@ -21,7 +21,7 @@ use core::mem::offset_of;
 use spdm_codec::{
     CapFlags, CapabilitiesBody, ExtCapFlags, ReqRespCode, SpdmMsgHdrPdu, SpdmVersion,
 };
-use spdm_traits::NoVdmBackend;
+use spdm_traits::{NoVdmBackend, SecuredMessageBinding};
 use std::vec;
 use std::vec::Vec;
 
@@ -31,6 +31,7 @@ use support::{TestHashState, TestIo, TestPal};
 const BODY_OFFSET: usize = SpdmMsgHdrPdu::SIZE;
 const EXT_FLAGS_OFFSET: usize = BODY_OFFSET + offset_of!(CapabilitiesBody, ext_flags);
 const FLAGS_OFFSET: usize = BODY_OFFSET + offset_of!(CapabilitiesBody, flags);
+const DTS_OFFSET: usize = BODY_OFFSET + offset_of!(CapabilitiesBody, data_transfer_size);
 const MAX_MSG_SIZE_OFFSET: usize = BODY_OFFSET + offset_of!(CapabilitiesBody, max_spdm_msg_size);
 
 fn rsp_flags(rsp: &[u8]) -> u32 {
@@ -305,4 +306,58 @@ fn earlier_versions_preserve_supported_session_capabilities() {
             );
         }
     }
+}
+
+fn rsp_u32(rsp: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(rsp[offset..][..size_of::<u32>()].try_into().unwrap())
+}
+
+#[test]
+fn data_transfer_size_leaves_room_for_secured_messages() {
+    for secure_message_supported in [false, true] {
+        let pal = TestPal {
+            secure_message_supported,
+            secured_message_binding: SecuredMessageBinding::Mctp,
+            ..TestPal::default()
+        };
+        let mut state = ConnectionState::default();
+        state.phase = Phase::AfterVersion;
+        state.cap_flags |= CapFlags::KEY_EX | CapFlags::ENCRYPT | CapFlags::MAC;
+        state.cap_flags =
+            CapFlags::from_bits(state.cap_flags.into_bits() & !CapFlags::CHUNK.into_bits());
+        let mut sessions = SessionManager::new();
+
+        let rsp = dispatch_request(
+            &mut state,
+            &mut sessions,
+            &pal,
+            capabilities_request(SpdmVersion::V12, 0, 0, CapFlags::KEY_EX, 2048, 2048),
+        )
+        .unwrap();
+
+        // Session ID 4, sequence number 2, length 2, application data
+        // length 2, MCTP message type 1, tag 16.
+        let expected = if secure_message_supported {
+            1024 - 27
+        } else {
+            1024
+        };
+        assert_eq!(rsp_u32(&rsp, DTS_OFFSET), expected);
+        assert_eq!(rsp_u32(&rsp, MAX_MSG_SIZE_OFFSET), expected);
+    }
+}
+
+#[test]
+fn responses_in_a_session_chunk_below_the_mtu() {
+    let pal = TestPal {
+        secured_message_binding: SecuredMessageBinding::Mctp,
+        ..TestPal::default()
+    };
+    let mut state = ConnectionState::<TestHashState, Vec<u8>>::default();
+    state.peer_data_transfer_size = 2048;
+
+    state.large_msg_ctx.set_current_session(None);
+    assert_eq!(state.effective_data_transfer_size(&pal), 1024);
+    state.large_msg_ctx.set_current_session(Some(1));
+    assert_eq!(state.effective_data_transfer_size(&pal), 1024 - 27);
 }
