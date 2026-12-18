@@ -360,7 +360,7 @@ fn process_first_chunk<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
         || last_chunk
         || chunk_size < min_chunk_size
         || chunk_size >= large_msg_size
-        || large_msg_size <= pal.mtu()
+        || large_msg_size <= state.local_data_transfer_size(pal)
         || large_msg_size > pal.max_inbound_spdm_request_size();
     if invalid {
         return Err(());
@@ -2249,42 +2249,49 @@ mod tests {
     }
 
     #[test]
-    fn incoming_chunk_rejects_non_large_logical_message() {
-        let pal = TestPal {
-            mtu: 128,
-            max_inbound_spdm_request_size: 256,
-            ..TestPal::default()
-        };
-        let mut state = chunking_state();
-        let mut sessions = test_sessions();
-        let vdm = CaptureVdmBackend::new();
+    fn incoming_chunk_is_large_only_above_local_data_transfer_size() {
         let host_mailbox_payload = vec![0x5au8; MAILBOX_WORD_LEN + MAILBOX_DATA_LEN];
         let large_req = vendor_defined_stream_request(&host_mailbox_payload);
-        assert!(large_req.len() <= pal.mtu());
-        let first_chunk = chunk_send_request(
-            12,
-            0,
-            false,
-            Some(large_req.len()),
-            &large_req[..VDM_FIRST_CHUNK_LEN],
-        );
+        // The session caps are advertised, so DataTransferSize is the MTU
+        // less the 24 bytes of a secured message over PCIe DOE.
+        for (mtu, large) in [(large_req.len() + 24, false), (large_req.len(), true)] {
+            let pal = TestPal {
+                mtu,
+                max_inbound_spdm_request_size: 256,
+                ..TestPal::default()
+            };
+            let mut state = chunking_state();
+            let mut sessions = test_sessions();
+            let vdm = CaptureVdmBackend::new();
+            assert_eq!(
+                large_req.len() > state.local_data_transfer_size(&pal),
+                large
+            );
+            let first_chunk = chunk_send_request(
+                12,
+                0,
+                false,
+                Some(large_req.len()),
+                &large_req[..VDM_FIRST_CHUNK_LEN],
+            );
 
-        let first_io = TestIo::message(first_chunk.clone());
-        let rsp = handle_chunk_send(
-            &mut state,
-            &mut sessions,
-            &pal,
-            &first_io,
-            &vdm,
-            &first_chunk,
-            None,
-            true,
-        )
-        .unwrap();
+            let first_io = TestIo::message(first_chunk.clone());
+            let rsp = handle_chunk_send(
+                &mut state,
+                &mut sessions,
+                &pal,
+                &first_io,
+                &vdm,
+                &first_chunk,
+                None,
+                true,
+            )
+            .unwrap();
 
-        assert_eq!(rsp[1], ReqRespCode::CHUNK_SEND_ACK.0);
-        assert_ne!(rsp[2] & CHUNK_ACK_ATTR_EARLY_ERROR, 0);
-        assert!(!state.large_msg_ctx.request_in_progress());
+            assert_eq!(rsp[1], ReqRespCode::CHUNK_SEND_ACK.0);
+            assert_eq!(rsp[2] & CHUNK_ACK_ATTR_EARLY_ERROR == 0, large);
+            assert_eq!(state.large_msg_ctx.request_in_progress(), large);
+        }
     }
 
     #[test]

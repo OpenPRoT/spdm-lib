@@ -143,10 +143,15 @@ pub trait SpdmPalIoTransport {
     /// hold its session slot indefinitely.
     fn now(&self) -> Milliseconds;
 
-    /// Maximum SPDM payload the underlying transport will carry in a
-    /// single message, excluding [`Self::header_size`] framing.
-    /// Used by the SPDM stack to populate the `DataTransferSize` /
-    /// `MaxSpdmMsgSize` fields in `CAPABILITIES`.
+    /// Maximum payload the underlying transport will carry in a single
+    /// message, excluding [`Self::header_size`] framing.
+    ///
+    /// Outside a session, the SPDM stack sends SPDM messages of up to this
+    /// size without chunks. In a session, the limit is this size less the
+    /// bytes that a secured message adds to its SPDM message. When it
+    /// advertises sessions, the stack sets `DataTransferSize` in
+    /// `CAPABILITIES` to the limit in a session, because the requester sends
+    /// requests of up to that size in or out of a session.
     fn mtu(&self) -> usize;
 
     /// Blocks until the next SPDM request is received from the remote endpoint.

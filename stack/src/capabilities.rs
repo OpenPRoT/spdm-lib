@@ -90,7 +90,6 @@ pub(crate) fn handle_get_capabilities<'a, Pal: SpdmPal>(
     state.peer_max_spdm_msg_size = peer_max;
     state.peer_cap_flags = body.flags;
 
-    let mtu = pal.mtu();
     let mut flags = CapFlags::from_bits(state.cap_flags.into_bits() & responder_cap_mask(version));
     // Caliptra 2.0 supports SPDM 1.4 attestation, but not secure sessions.
     if version == SpdmVersion::V14 || !pal.secure_message_supported() {
@@ -105,18 +104,19 @@ pub(crate) fn handle_get_capabilities<'a, Pal: SpdmPal>(
         flags = CapFlags::from_bits(flags.into_bits() & !secure_session_caps.into_bits());
     }
     state.advertised_cap_flags = flags;
+    let data_transfer_size = state.local_data_transfer_size(pal);
     // MaxSPDMmsgSize covers all buffered and streamed inbound request paths.
     let max_spdm_msg_size = if flags.contains(CapFlags::CHUNK) {
         pal.max_inbound_spdm_request_size()
     } else {
-        mtu
+        data_transfer_size
     } as u32;
     let body = CapabilitiesRsp {
         ct_exponent: state.ct_exponent,
         // SLOT_MANAGEMENT is not implemented by this responder.
         ext_flags: ExtCapFlags::EMPTY,
         flags,
-        data_transfer_size: mtu as u32,
+        data_transfer_size: data_transfer_size as u32,
         max_spdm_msg_size,
     };
     let spdm_len = body.encoded_size();

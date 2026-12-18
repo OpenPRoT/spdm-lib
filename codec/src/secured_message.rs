@@ -48,6 +48,16 @@ pub const fn secured_message_header_size(binding: SecuredMessageBinding) -> usiz
     SESSION_ID_SIZE + binding.sequence_number_size() + LENGTH_SIZE
 }
 
+/// The bytes that a secured message under `binding` adds to the SPDM message
+/// it carries, without random data: the header, the application data length,
+/// the binding's application data header and the AES-256-GCM tag.
+pub const fn secured_message_overhead(binding: SecuredMessageBinding) -> usize {
+    secured_message_header_size(binding)
+        + APP_DATA_LENGTH_SIZE
+        + binding.app_data_header().len()
+        + AES_256_GCM_TAG_SIZE
+}
+
 /// The low-order bytes of `sequence_number` that a secured message under
 /// `binding` carries, as [`SecuredMessageHeader::decode`] returns them.
 pub const fn partial_sequence_number(sequence_number: u64, binding: SecuredMessageBinding) -> u64 {

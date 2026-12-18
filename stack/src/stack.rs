@@ -27,10 +27,10 @@
 //! itself is unaware of the phase.
 
 use spdm_codec::{
-    partial_sequence_number, secured_message_header_size, AeadAlgos, AsymAlgos, CapFlags, DheAlgos,
-    HashAlgos, KeyScheduleAlgos, MeasHashAlgos, MeasSpec, OtherParamSupport, PqcAsymAlgos,
-    ReqRespCode, SecuredMessageHeader, SpdmMsgHdrPdu, SpdmVersion, AES_256_GCM_TAG_SIZE,
-    APP_DATA_LENGTH_SIZE,
+    partial_sequence_number, secured_message_header_size, secured_message_overhead, AeadAlgos,
+    AsymAlgos, CapFlags, DheAlgos, HashAlgos, KeyScheduleAlgos, MeasHashAlgos, MeasSpec,
+    OtherParamSupport, PqcAsymAlgos, ReqRespCode, SecuredMessageHeader, SpdmMsgHdrPdu, SpdmVersion,
+    AES_256_GCM_TAG_SIZE, APP_DATA_LENGTH_SIZE,
 };
 use spdm_traits::SpdmPalAlloc;
 use spdm_traits::*;
@@ -225,13 +225,34 @@ impl<S, L> ConnectionState<S, L> {
         self.cap_flags.contains(CapFlags::CHUNK) && self.peer_cap_flags.contains(CapFlags::CHUNK)
     }
 
-    pub(crate) fn effective_data_transfer_size<Pal: SpdmPal>(&self, pal: &Pal) -> usize {
-        let peer = if self.peer_data_transfer_size == 0 {
-            pal.mtu()
+    /// The `DataTransferSize` that the responder advertises: the largest SPDM
+    /// message that it receives without chunks. A request may come in a
+    /// session only if sessions are advertised.
+    pub(crate) fn local_data_transfer_size<Pal: SpdmPal>(&self, pal: &Pal) -> usize {
+        if self
+            .advertised_cap_flags
+            .intersects(CapFlags::KEY_EX | CapFlags::PSK)
+        {
+            session_data_transfer_size(pal)
         } else {
-            self.peer_data_transfer_size as usize
+            pal.mtu()
+        }
+    }
+
+    /// The largest SPDM message that the responder sends without chunks: the
+    /// peer's `DataTransferSize`, capped by what one transport message carries
+    /// for the current request, in a session or not.
+    pub(crate) fn effective_data_transfer_size<Pal: SpdmPal>(&self, pal: &Pal) -> usize {
+        let local = if self.large_msg_ctx.current_session().is_some() {
+            session_data_transfer_size(pal)
+        } else {
+            pal.mtu()
         };
-        pal.mtu().min(peer)
+        if self.peer_data_transfer_size == 0 {
+            local
+        } else {
+            local.min(self.peer_data_transfer_size as usize)
+        }
     }
 
     /// Peer-advertised `MaxSPDMmsgSize`.
@@ -1042,6 +1063,13 @@ fn validate_message_allowed_phase(
         }
         _ => Err(SPDM_UNSUPPORTED_REQUEST.with_data(code.0)),
     }
+}
+
+/// The largest SPDM message that one transport message carries in a secured
+/// message.
+pub(crate) fn session_data_transfer_size<Pal: SpdmPalIoTransport>(pal: &Pal) -> usize {
+    pal.mtu()
+        .saturating_sub(secured_message_overhead(pal.secured_message_binding()))
 }
 
 #[inline(never)]
