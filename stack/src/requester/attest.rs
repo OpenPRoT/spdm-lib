@@ -69,15 +69,17 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
     /// GET_DIGESTS → DIGESTS. Seeds M1 with the request+response.
     fn get_digests(&mut self) -> PalResult<()> {
         let (req_buf, req_len) = self.build(&GetDigestsReqBody::default(), self.version)?;
-        self.transport.send(&req_buf[..req_len])?;
+        self.transport
+            .send(req_buf.get(..req_len).ok_or(INVARIANT)?)?;
         self.append_m1_from_scratch(req_len)?;
 
         let (code, msg, n) = self.recv()?;
         if code != ReqRespCode::DIGESTS {
             return Err(INVARIANT);
         }
-        let _ = ParsedDigestsRsp::parse(&msg[SpdmMsgHdrPdu::SIZE..n]).map_err(|_| INVARIANT)?;
-        self.append_m1(&msg[..n])?;
+        let _ = ParsedDigestsRsp::parse(msg.get(SpdmMsgHdrPdu::SIZE..n).ok_or(INVARIANT)?)
+            .map_err(|_| INVARIANT)?;
+        self.append_m1(msg.get(..n).ok_or(INVARIANT)?)?;
         Ok(())
     }
 
@@ -101,22 +103,24 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
                     .min(0xFFFF) as u16,
             };
             let (req_buf, req_len) = self.build(&req, version)?;
-            self.transport.send(&req_buf[..req_len])?;
+            self.transport
+                .send(req_buf.get(..req_len).ok_or(INVARIANT)?)?;
             self.append_m1_from_scratch(req_len)?;
 
             let (code, msg, n) = self.recv()?;
             if code != ReqRespCode::CERTIFICATE {
                 return Err(INVARIANT);
             }
-            self.append_m1(&msg[..n])?;
+            self.append_m1(msg.get(..n).ok_or(INVARIANT)?)?;
 
             let cert =
-                ParsedCertificateRsp::parse(&msg[SpdmMsgHdrPdu::SIZE..n]).map_err(|_| INVARIANT)?;
+                ParsedCertificateRsp::parse(msg.get(SpdmMsgHdrPdu::SIZE..n).ok_or(INVARIANT)?)
+                    .map_err(|_| INVARIANT)?;
             let end = total + cert.portion.len();
-            if end > chain.len() {
-                return Err(INVARIANT);
-            }
-            chain[total..end].copy_from_slice(cert.portion);
+            chain
+                .get_mut(total..end)
+                .ok_or(INVARIANT)?
+                .copy_from_slice(cert.portion);
             total = end;
             offset = offset.wrapping_add(cert.portion_length);
 
@@ -131,11 +135,8 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             }
         }
 
-        if total < SPDM_CERT_CHAIN_HDR_LEN {
-            return Err(INVARIANT);
-        }
         self.verifier
-            .validate_chain(&chain[SPDM_CERT_CHAIN_HDR_LEN..total])
+            .validate_chain(chain.get(SPDM_CERT_CHAIN_HDR_LEN..total).ok_or(INVARIANT)?)
     }
 
     /// CHALLENGE → CHALLENGE_AUTH, verifying the M1 signature.
@@ -152,7 +153,8 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             requester_context,
         };
         let (req_buf, req_len) = self.build(&req, version)?;
-        self.transport.send(&req_buf[..req_len])?;
+        self.transport
+            .send(req_buf.get(..req_len).ok_or(INVARIANT)?)?;
         self.append_m1_from_scratch(req_len)?;
 
         let (code, msg, n) = self.recv()?;
@@ -160,7 +162,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             return Err(INVARIANT);
         }
         let parsed = ParsedChallengeAuth::parse_with_sig_len(
-            &msg[SpdmMsgHdrPdu::SIZE..n],
+            msg.get(SpdmMsgHdrPdu::SIZE..n).ok_or(INVARIANT)?,
             false,
             requester_context.is_some(),
             self.sig_len(),
@@ -191,7 +193,8 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             requester_context,
         };
         let (req_buf, req_len) = self.build(&req, version)?;
-        self.transport.send(&req_buf[..req_len])?;
+        self.transport
+            .send(req_buf.get(..req_len).ok_or(INVARIANT)?)?;
         // L1 forks from VCA; GET_MEASUREMENTS request is first into L1.
         self.append_l1_from_scratch(req_len)?;
 
@@ -200,7 +203,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             return Err(INVARIANT);
         }
         let parsed = ParsedMeasurementsRsp::parse_with_sig_len(
-            &msg[SpdmMsgHdrPdu::SIZE..n],
+            msg.get(SpdmMsgHdrPdu::SIZE..n).ok_or(INVARIANT)?,
             self.sig_len(),
             requester_context.is_some(),
         )
@@ -228,7 +231,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             .map_err(|_| INVARIANT)?;
         let len = w.position();
         let mut out = [0u8; BUF_LEN];
-        out[..len].copy_from_slice(&self.buf[..len]);
+        super::copy_prefix(&mut out, &self.buf, len)?;
         Ok((out, len))
     }
 
@@ -238,14 +241,13 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
     fn recv(&mut self) -> PalResult<(ReqRespCode, [u8; BUF_LEN], usize)> {
         let mut n = self.transport.recv(&mut self.buf)?;
         let mut msg = [0u8; BUF_LEN];
-        if n > msg.len() {
-            return Err(INVARIANT);
-        }
-        msg[..n].copy_from_slice(&self.buf[..n]);
-        if let Some(handle) = super::chunk::large_response_handle(&msg[..n]) {
+        let handle =
+            super::chunk::large_response_handle(super::copy_prefix(&mut msg, &self.buf, n)?);
+        if let Some(handle) = handle {
             n = self.fetch_large_response(handle, &mut msg)?;
         }
-        let (hdr, _) = SpdmMsgHdrPdu::ref_from_prefix(&msg[..n]).map_err(|_| INVARIANT)?;
+        let (hdr, _) = SpdmMsgHdrPdu::ref_from_prefix(msg.get(..n).ok_or(INVARIANT)?)
+            .map_err(|_| INVARIANT)?;
         Ok((hdr.code, msg, n))
     }
 
@@ -254,14 +256,14 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
     /// re-borrow the returned copy while `self` is borrowed for the append.
     fn append_m1_from_scratch(&mut self, len: usize) -> PalResult<()> {
         let mut tmp = [0u8; BUF_LEN];
-        tmp[..len].copy_from_slice(&self.buf[..len]);
-        self.append_m1(&tmp[..len])
+        let tmp = super::copy_prefix(&mut tmp, &self.buf, len)?;
+        self.append_m1(tmp)
     }
 
     fn append_l1_from_scratch(&mut self, len: usize) -> PalResult<()> {
         let mut tmp = [0u8; BUF_LEN];
-        tmp[..len].copy_from_slice(&self.buf[..len]);
-        self.append_l1(&tmp[..len])
+        let tmp = super::copy_prefix(&mut tmp, &self.buf, len)?;
+        self.append_l1(tmp)
     }
 
     /// Signature length for the negotiated algorithm.
@@ -308,9 +310,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         msg: &[u8; BUF_LEN],
         m1_len: usize,
     ) -> PalResult<[u8; SHA384_HASH_SIZE]> {
-        let mut prefix = [0u8; BUF_LEN];
-        prefix[..m1_len].copy_from_slice(&msg[..m1_len]);
-        self.append_m1(&prefix[..m1_len])?;
+        self.append_m1(msg.get(..m1_len).ok_or(INVARIANT)?)?;
         let mut m1_hash = [0u8; SHA384_HASH_SIZE];
         self.transcript.finalize_m1(&self.hash, &mut m1_hash)?;
         Ok(m1_hash)
@@ -322,9 +322,7 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         msg: &[u8; BUF_LEN],
         l1_len: usize,
     ) -> PalResult<[u8; SHA384_HASH_SIZE]> {
-        let mut prefix = [0u8; BUF_LEN];
-        prefix[..l1_len].copy_from_slice(&msg[..l1_len]);
-        self.append_l1(&prefix[..l1_len])?;
+        self.append_l1(msg.get(..l1_len).ok_or(INVARIANT)?)?;
         let mut l1_hash = [0u8; SHA384_HASH_SIZE];
         self.transcript.finalize_l1(&self.hash, &mut l1_hash)?;
         Ok(l1_hash)

@@ -42,7 +42,7 @@ use spdm_codec::{
 use spdm_traits::{PalBytes, SpdmPal, SpdmPalAlloc, SpdmPalIo, SpdmPalIoTransport};
 use zerocopy::FromBytes;
 
-use crate::build::build_response;
+use crate::build::{build_response, spdm_message};
 use crate::error::{SpdmResult, SPDM_INVALID_REQUEST, SPDM_UNEXPECTED_REQUEST};
 use crate::stack::{ConnectionState, Phase};
 
@@ -114,11 +114,10 @@ pub(crate) fn handle_negotiate_algorithms<'a, Pal: SpdmPal>(
     };
 
     // SPDM: NEGOTIATE_ALGORITHMS + ALGORITHMS contribute to VCA.
-    let head = pal.header_size();
     state.transcript.append_vca(pal, io.request())?;
     state
         .transcript
-        .append_vca(pal, &resp[head..head + spdm_len])?;
+        .append_vca(pal, spdm_message(pal, &resp, spdm_len)?)?;
 
     state.phase = Phase::AfterAlgorithms;
     Ok(resp)
@@ -175,7 +174,7 @@ fn locate_alg_structs<'a>(
     if after_ext.checked_add(alg_bytes) != Some(body_len) {
         return Err(SPDM_INVALID_REQUEST);
     }
-    Ok(&body[after_ext..after_ext + alg_bytes])
+    body.get(after_ext..body_len).ok_or(SPDM_INVALID_REQUEST)
 }
 
 /// Walks a validated `AlgStruct[]` slice and returns the peer's
