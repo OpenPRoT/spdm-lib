@@ -90,6 +90,12 @@ pub trait SpdmVdmBackend {
         }
     }
 
+    /// True when [`SpdmVdmBackend::start_vdm_stream`] can return `Ok(true)`.
+    /// Without it, and without the stack's `generic-large-request` and
+    /// `set-certificate` features, the stack accepts no chunked request and
+    /// advertises a `MaxSPDMmsgSize` equal to its `DataTransferSize`.
+    const STREAMS_LARGE_REQUEST: bool = false;
+
     /// Returns true when this backend owns the decoded VDM registry ID.
     fn match_id(&self, registry: &VdmRegistry<'_>) -> bool;
 
