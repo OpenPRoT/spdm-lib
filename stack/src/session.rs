@@ -266,7 +266,10 @@ impl<K: Clone, S, B: Deref<Target = SessionInfo<K, S>> + DerefMut, const N: usiz
         let session_id = ((rsp_id as u32) << 16) | (req_session_id as u32);
 
         let info = SessionInfo::new(session_id, version);
-        self.sessions[slot] = Some(alloc_fn(info)?);
+        *self
+            .sessions
+            .get_mut(slot)
+            .ok_or(SPDM_SESSION_LIMIT_EXCEEDED)? = Some(alloc_fn(info)?);
 
         Ok(session_id)
     }

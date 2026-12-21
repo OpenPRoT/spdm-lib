@@ -26,7 +26,7 @@ use spdm_traits::{
 };
 use zerocopy::FromBytes;
 
-use crate::build::{build_response, write_fixed};
+use crate::build::{build_response, spdm_message, write_fixed};
 use crate::certificate::cert_chain_length_field;
 use crate::error::{SpdmResult, SPDM_INVALID_REQUEST, SPDM_UNEXPECTED_REQUEST, SPDM_UNSPECIFIED};
 use crate::stack::{multi_key_conn_rsp, ConnectionState, Phase};
@@ -50,7 +50,7 @@ pub(crate) fn handle_get_digests<'a, Pal: SpdmPal>(
     if hdr.version != state.version.to_u8() {
         return Err(crate::error::SPDM_VERSION_MISMATCH);
     }
-    if rest.len() < 2 || rest[0] != 0 || rest[1] != 0 {
+    if !matches!(rest, [0, 0, ..]) {
         return Err(SPDM_INVALID_REQUEST);
     }
 
@@ -90,7 +90,12 @@ pub(crate) fn handle_get_digests<'a, Pal: SpdmPal>(
         cursor += digest_size;
     }
     if multi_key {
-        fill_multi_key_conn_rsp_data(pal, provisioned, asym_algo, &mut tail[digests_len..]);
+        fill_multi_key_conn_rsp_data(
+            pal,
+            provisioned,
+            asym_algo,
+            tail.get_mut(digests_len..).ok_or(SPDM_UNSPECIFIED)?,
+        );
     }
 
     let digests_body = DigestsRsp {
@@ -102,11 +107,10 @@ pub(crate) fn handle_get_digests<'a, Pal: SpdmPal>(
 
     let resp = build_response(pal, io, state.version, &digests_body)?;
 
-    let head = pal.header_size();
     state.transcript.append_m1(pal, spdm_msg)?;
     state
         .transcript
-        .append_m1(pal, &resp[head..head + spdm_len])?;
+        .append_m1(pal, spdm_message(pal, &resp, spdm_len)?)?;
 
     state.phase = Phase::AfterDigests;
     Ok((resp, spdm_len))
@@ -120,25 +124,28 @@ fn fill_multi_key_conn_rsp_data<Pal: SpdmPal>(
 ) {
     let slot_cnt = provisioned.count_ones() as usize;
     debug_assert_eq!(dst.len(), slot_cnt * 4);
-    let (key_pair_ids, rest) = dst.split_at_mut(slot_cnt);
-    let (cert_infos, key_usage_masks) = rest.split_at_mut(slot_cnt);
+    let Some((key_pair_ids, rest)) = dst.split_at_mut_checked(slot_cnt) else {
+        return;
+    };
+    let Some((cert_infos, key_usage_masks)) = rest.split_at_mut_checked(slot_cnt) else {
+        return;
+    };
 
-    let mut index = 0;
-    for slot in 0..MAX_SLOTS {
-        if provisioned & (1 << slot) == 0 {
-            continue;
-        }
-        key_pair_ids[index] = pal.key_pair_id(slot, algo).unwrap_or_default();
-        cert_infos[index] = pal.cert_info(slot, algo).unwrap_or_default() & 0x07;
-        let usage = index * 2;
+    let slots = (0..MAX_SLOTS).filter(|slot| provisioned & (1 << slot) != 0);
+    for (((slot, key_pair_id), cert_info), key_usage_mask) in slots
+        .zip(key_pair_ids)
+        .zip(cert_infos)
+        .zip(key_usage_masks.chunks_exact_mut(2))
+    {
+        *key_pair_id = pal.key_pair_id(slot, algo).unwrap_or_default();
+        *cert_info = pal.cert_info(slot, algo).unwrap_or_default() & 0x07;
         write_fixed(
-            key_usage_masks,
-            usage,
+            key_usage_mask,
+            0,
             &pal.key_usage_mask(slot, algo)
                 .unwrap_or_default()
                 .to_le_bytes(),
         );
-        index += 1;
     }
 }
 /// Stream a slot's SPDM cert-chain bytes through the negotiated
@@ -172,7 +179,10 @@ pub(crate) fn cert_chain_hash<Pal: SpdmPal>(
         .checked_add(der_len)
         .ok_or(spdm_errors::codes::INVARIANT)?;
     write_fixed(&mut hdr, 0, &cert_chain_length_field(total_len)?);
-    pal.root_cert_hash(io, slot, asym_algo, algo, &mut hdr[4..4 + digest_size])?;
+    let root_hash = hdr
+        .get_mut(4..4 + digest_size)
+        .ok_or(spdm_errors::codes::INVARIANT)?;
+    pal.root_cert_hash(io, slot, asym_algo, algo, root_hash)?;
 
     let mut state = pal.hash_init(algo, &hdr)?;
 
@@ -183,7 +193,10 @@ pub(crate) fn cert_chain_hash<Pal: SpdmPal>(
         if n == 0 {
             break;
         }
-        pal.hash_update(&mut state, &buf[..n])?;
+        pal.hash_update(
+            &mut state,
+            buf.get(..n).ok_or(spdm_errors::codes::INVARIANT)?,
+        )?;
         offset += n;
         if n < buf.len() {
             break;

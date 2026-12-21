@@ -29,6 +29,8 @@ use spdm_codec::{
 use spdm_errors::PalResult;
 use spdm_traits::{SpdmPalHash, SpdmPalHashAlgo};
 
+use crate::build::write_fixed;
+
 /// SPDM operation string for CHALLENGE_AUTH signing (DSP0274 §15.6).
 pub const OP_CHALLENGE_AUTH: &[u8] = b"responder-challenge_auth signing";
 /// SPDM operation string for MEASUREMENTS signing.
@@ -49,16 +51,14 @@ pub fn build_signing_context(version: SpdmVersion, op: &[u8]) -> [u8; SPDM_SIGNI
     };
     let mut pos = 0;
     for _ in 0..4 {
-        ctx[pos..pos + base.len()].copy_from_slice(base);
-        pos += base.len();
-        ctx[pos..pos + ver.len()].copy_from_slice(ver);
-        pos += ver.len();
+        pos = write_fixed(&mut ctx, pos, base);
+        pos = write_fixed(&mut ctx, pos, ver);
     }
     // Operation context: left zero-padded, string flush-right in the region.
     let pad = SPDM_CONTEXT_LEN.saturating_sub(op.len());
     let start = SPDM_PREFIX_LEN + pad;
-    if start + op.len() <= ctx.len() {
-        ctx[start..start + op.len()].copy_from_slice(op);
+    if let Some(dst) = ctx.get_mut(start..start + op.len()) {
+        dst.copy_from_slice(op);
     }
     ctx
 }
