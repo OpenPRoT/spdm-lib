@@ -70,6 +70,7 @@ fn reply_len<Alloc: SpdmPalAlloc, Io: SpdmPalIo>(
 impl SpdmVdmBackend for LenVdm {
     const USES_LARGE_RESPONSE: bool = true;
     const LARGE_RESPONSE_CAPACITY: usize = LARGE_PAYLOAD;
+    const STREAMS_LARGE_REQUEST: bool = true;
 
     fn match_id(&self, registry: &VdmRegistry<'_>) -> bool {
         registry.standard_id == 0 && registry.vendor_id.is_empty()

@@ -50,6 +50,8 @@ use crate::version::SUPPORTED_VERSIONS;
 /// * `pal` — Borrowed PAL providing the single-frame and logical-request
 ///   receive limits.
 /// * `io` — The I/O handle for the current request.
+/// * `accepts_large_requests` — Whether some request can arrive in
+///   `CHUNK_SEND` fragments. If not, `MaxSPDMmsgSize` is `DataTransferSize`.
 ///
 /// # Returns
 ///
@@ -69,6 +71,7 @@ pub(crate) fn handle_get_capabilities<'a, Pal: SpdmPal>(
     state: &mut ConnectionState<Pal::State, <Pal as SpdmPalAlloc>::LargeBuf>,
     pal: &'a Pal,
     io: &<Pal as SpdmPalIoTransport>::Io<'_>,
+    accepts_large_requests: bool,
 ) -> SpdmResult<PalBytes<'a, Pal>> {
     if state.phase != Phase::AfterVersion {
         return Err(SPDM_UNEXPECTED_REQUEST);
@@ -106,7 +109,7 @@ pub(crate) fn handle_get_capabilities<'a, Pal: SpdmPal>(
     state.advertised_cap_flags = flags;
     let data_transfer_size = state.local_data_transfer_size(pal);
     // MaxSPDMmsgSize covers all buffered and streamed inbound request paths.
-    let max_spdm_msg_size = if flags.contains(CapFlags::CHUNK) {
+    let max_spdm_msg_size = if flags.contains(CapFlags::CHUNK) && accepts_large_requests {
         pal.max_inbound_spdm_request_size()
     } else {
         data_transfer_size

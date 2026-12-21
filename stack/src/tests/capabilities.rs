@@ -361,3 +361,29 @@ fn responses_in_a_session_chunk_below_the_mtu() {
     state.large_msg_ctx.set_current_session(Some(1));
     assert_eq!(state.effective_data_transfer_size(&pal), 1024 - 27);
 }
+
+#[test]
+fn max_spdm_msg_size_is_data_transfer_size_without_large_requests() {
+    let pal = TestPal {
+        max_inbound_spdm_request_size: 4096,
+        ..TestPal::default()
+    };
+    let mut state = ConnectionState::<TestHashState, Vec<u8>>::default();
+    state.phase = Phase::AfterVersion;
+    let io = TestIo::message(capabilities_request(
+        SpdmVersion::V12,
+        0,
+        0,
+        CapFlags::CHUNK,
+        2048,
+        2048,
+    ));
+
+    let rsp = capabilities::handle_get_capabilities(&mut state, &pal, &io, false).unwrap();
+
+    assert!(state.advertised_cap_flags.contains(CapFlags::CHUNK));
+    assert_eq!(
+        rsp_u32(&rsp, MAX_MSG_SIZE_OFFSET),
+        rsp_u32(&rsp, DTS_OFFSET)
+    );
+}

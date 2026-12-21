@@ -661,7 +661,16 @@ fn dispatch<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSIONS: usize>(
         state.large_msg_ctx.reset();
     }
     match code {
-        ReqRespCode::GET_CAPABILITIES => capabilities::handle_get_capabilities(state, pal, io),
+        ReqRespCode::GET_CAPABILITIES => capabilities::handle_get_capabilities(
+            state,
+            pal,
+            io,
+            cfg!(any(
+                test,
+                feature = "generic-large-request",
+                feature = "set-certificate"
+            )) || Vdm::STREAMS_LARGE_REQUEST,
+        ),
         ReqRespCode::NEGOTIATE_ALGORITHMS => {
             algorithms::handle_negotiate_algorithms(state, pal, io)
         }
