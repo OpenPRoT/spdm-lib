@@ -73,18 +73,9 @@ macro_rules! def_flag_set_le {
             /// array directly using `.0.to_bytes()` is not const either;
             /// instead we cast through `Self`'s known-layout u8 bytes.
             #[inline] pub const fn const_or(self, other: Self) -> Self {
-                // SAFETY-free: every byte position can be OR'd at the
-                // u8 level because the storage is just bytes — the LE
-                // wrapper has no semantic content beyond byte order.
-                let mut out = [0u8; core::mem::size_of::<$native>()];
-                let a = self.0.to_bytes();
-                let b = other.0.to_bytes();
-                let mut i = 0;
-                while i < out.len() {
-                    out[i] = a[i] | b[i];
-                    i += 1;
-                }
-                Self(<$le>::from_bytes(out))
+                let a = <$native>::from_le_bytes(self.0.to_bytes());
+                let b = <$native>::from_le_bytes(other.0.to_bytes());
+                Self(<$le>::new(a | b))
             }
 
             #[inline] pub fn is_empty(self) -> bool { self.into_bits() == 0 }
