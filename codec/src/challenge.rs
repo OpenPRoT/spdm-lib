@@ -211,22 +211,18 @@ impl<'a> ParsedChallengeAuth<'a> {
         // Fixed leading fields: slot(1) + slotmask(1) + cert_chain_hash(48)
         // + nonce(32) [+ meas_summary(48)] + opaque_len(2) [+ req_ctx(8)]
         // + signature(96).
-        if body.len() < sig_len {
-            return Err(WireError);
-        }
-        let no_sig_len = body.len() - sig_len;
-        let no_sig_prefix = &body[..no_sig_len];
-        let signature = &body[no_sig_len..];
+        let no_sig_len = body.len().checked_sub(sig_len).ok_or(WireError)?;
+        let (no_sig_prefix, signature) = body.split_at_checked(no_sig_len).ok_or(WireError)?;
 
         let mut r = WireReader::new(no_sig_prefix);
-        let slot_id = r.take(1)?[0] & 0x0F;
+        let slot_id = r.take_array::<1>()?[0] & 0x0F;
         let _slot_mask = r.take(1)?;
         let cert_chain_hash = r.take(SHA384_HASH_SIZE)?;
         let nonce = r.take(SPDM_NONCE_LEN)?;
         if has_meas_summary {
             r.skip(SHA384_HASH_SIZE)?;
         }
-        let opaque_len = u16::from_le_bytes(r.take(2)?.try_into().map_err(|_| WireError)?);
+        let opaque_len = u16::from_le_bytes(*r.take_array()?);
         r.skip(opaque_len as usize)?;
         if has_requester_context {
             r.skip(REQUESTER_CONTEXT_LEN)?;
