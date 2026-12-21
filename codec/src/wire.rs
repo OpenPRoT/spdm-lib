@@ -100,13 +100,13 @@ impl<'b> WireWriter<'b> {
     /// Consume the writer and return the populated prefix.
     #[inline]
     pub fn into_bytes(self) -> &'b [u8] {
-        &self.buf[..self.pos]
+        self.into_bytes_mut()
     }
 
     /// Consume the writer and return the populated prefix mutably.
     #[inline]
     pub fn into_bytes_mut(self) -> &'b mut [u8] {
-        &mut self.buf[..self.pos]
+        self.buf.get_mut(..self.pos).unwrap_or_default()
     }
 }
 
@@ -151,12 +151,15 @@ impl<'b> WireReader<'b> {
     /// Take `n` raw bytes (opaque blobs, signatures, transcript
     /// material).
     pub fn take(&mut self, n: usize) -> Result<&'b [u8], WireError> {
-        if self.remaining() < n {
-            return Err(WireError);
-        }
-        let start = self.pos;
-        self.pos += n;
-        Ok(&self.buf[start..self.pos])
+        let end = self.pos.checked_add(n).ok_or(WireError)?;
+        let bytes = self.buf.get(self.pos..end).ok_or(WireError)?;
+        self.pos = end;
+        Ok(bytes)
+    }
+
+    /// Take `N` raw bytes as an array.
+    pub fn take_array<const N: usize>(&mut self) -> Result<&'b [u8; N], WireError> {
+        self.take(N)?.first_chunk().ok_or(WireError)
     }
 
     /// Skip `n` bytes; bounds-checked.
@@ -168,7 +171,7 @@ impl<'b> WireReader<'b> {
     /// Returns the unread tail of the buffer without consuming it.
     #[inline]
     pub fn rest(&self) -> &'b [u8] {
-        &self.buf[self.pos..]
+        self.buf.get(self.pos..).unwrap_or_default()
     }
 }
 

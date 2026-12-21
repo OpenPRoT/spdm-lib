@@ -86,16 +86,12 @@ pub(crate) fn handle_get_measurements_req<'a, Pal: SpdmPal>(
     };
 
     if signature_requested {
-        if after.len() < SIGNATURE_REQUEST_FIELDS_SIZE {
+        let Some((nonce, [slot_id_param, rest @ ..])) = after.split_first_chunk() else {
             return Err(SPDM_INVALID_REQUEST);
-        }
-        requester_nonce = Some(
-            after[..SPDM_NONCE_LEN]
-                .try_into()
-                .map_err(|_| SPDM_INVALID_REQUEST)?,
-        );
-        slot_id = after[SPDM_NONCE_LEN] & 0x0F;
-        after_sig_fields = &after[SIGNATURE_REQUEST_FIELDS_SIZE..];
+        };
+        requester_nonce = Some(nonce);
+        slot_id = slot_id_param & 0x0F;
+        after_sig_fields = rest;
 
         // Caliptra supports measurement signing only through provisioned
         // certificate slots; slot 0xF (public-key-only signing) is not supported.
@@ -108,10 +104,11 @@ pub(crate) fn handle_get_measurements_req<'a, Pal: SpdmPal>(
     // Parse RequesterContext for V1.3+.
     let mut requester_context = None;
     if requester_context_len != 0 {
-        if after_sig_fields.len() < REQUESTER_CONTEXT_LEN {
-            return Err(SPDM_INVALID_REQUEST);
-        }
-        requester_context = Some(&after_sig_fields[..REQUESTER_CONTEXT_LEN]);
+        requester_context = Some(
+            after_sig_fields
+                .get(..REQUESTER_CONTEXT_LEN)
+                .ok_or(SPDM_INVALID_REQUEST)?,
+        );
     }
 
     let spdm_req_len = SpdmMsgHdrPdu::SIZE

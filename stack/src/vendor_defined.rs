@@ -136,13 +136,13 @@ pub(crate) fn handle_vendor_defined_request<'a, Pal: SpdmPal, V: SpdmVdmBackend>
         VdmResponse::Inline(n) => {
             // Drop large_guard here; its Drop impl auto-zeroizes!
             drop(large_guard);
-            if n > inline_buf.len() || n > decoded.max_length_cap() {
+            if n > decoded.max_length_cap() {
                 return Err(SPDM_UNSPECIFIED);
             }
             let rsp_body = VendorDefinedRspBody {
                 standard_id: decoded.standard_id,
                 vendor_id: decoded.vendor_id,
-                payload: &inline_buf[..n],
+                payload: inline_buf.get(..n).ok_or(SPDM_UNSPECIFIED)?,
                 is_large: decoded.is_large,
             };
             let spdm_len = rsp_body.encoded_size();
@@ -174,7 +174,7 @@ pub(crate) fn handle_vendor_defined_request<'a, Pal: SpdmPal, V: SpdmVdmBackend>
                 decoded.vendor_id,
                 n,
                 decoded.is_large,
-                &mut buf[..envelope],
+                buf.get_mut(..envelope).ok_or(SPDM_UNSPECIFIED)?,
             )?;
             let full_len = envelope + n;
             state.large_msg_ctx.set_buffer(buf);
@@ -228,14 +228,14 @@ pub(crate) fn handle_large_vendor_defined_request<Pal: SpdmPal, V: SpdmVdmBacken
     }
 
     let envelope_len = SpdmMsgHdrPdu::SIZE + decoded.rsp_header_body_size();
-    if envelope_len > out.len() {
-        return Err(SPDM_UNSPECIFIED);
-    }
-    let inline_cap = out.len() - envelope_len;
+    let (envelope_out, inline) = out
+        .split_at_mut_checked(envelope_len)
+        .ok_or(SPDM_UNSPECIFIED)?;
+    let inline_cap = inline.len();
     let mut empty_large = [];
     let outcome = {
         let rsp = VdmResponseBuffer {
-            inline: &mut out[envelope_len..envelope_len + inline_cap],
+            inline,
             large: &mut empty_large,
             alloc: pal,
             io,
@@ -255,7 +255,7 @@ pub(crate) fn handle_large_vendor_defined_request<Pal: SpdmPal, V: SpdmVdmBacken
         decoded.vendor_id,
         payload_len,
         decoded.is_large,
-        &mut out[..envelope_len],
+        envelope_out,
     )?;
     Ok(envelope_len + payload_len)
 }

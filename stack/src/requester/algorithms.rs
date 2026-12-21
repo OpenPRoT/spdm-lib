@@ -56,22 +56,15 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         let len = w.position();
         // NEGOTIATE_ALGORITHMS is small and bounded; copy out for the send.
         let mut out = [0u8; 64];
-        if len > out.len() {
-            return Err(INVARIANT);
-        }
-        out[..len].copy_from_slice(&self.buf[..len]);
-        self.transport.send(&out[..len])?;
+        let out = super::copy_prefix(&mut out, &self.buf, len)?;
+        self.transport.send(out)?;
         // NEGOTIATE_ALGORITHMS request contributes to VCA.
-        self.append_vca(&out[..len])?;
+        self.append_vca(out)?;
 
         // Receive ALGORITHMS.
         let n = self.transport.recv(&mut self.buf)?;
         let mut resp = [0u8; 128];
-        if n > resp.len() {
-            return Err(INVARIANT);
-        }
-        resp[..n].copy_from_slice(&self.buf[..n]);
-        let msg = &resp[..n];
+        let msg = super::copy_prefix(&mut resp, &self.buf, n)?;
         let (hdr, body) = SpdmMsgHdrPdu::ref_from_prefix(msg).map_err(|_| INVARIANT)?;
         if hdr.code != ReqRespCode::ALGORITHMS {
             return Err(INVARIANT);

@@ -32,6 +32,16 @@
 //! every runtime userspace API shares one error type.
 #![no_std]
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+    )
+)]
 
 mod alloc;
 mod cert;

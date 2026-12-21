@@ -238,7 +238,9 @@ pub(crate) fn start_set_certificate_stream<Pal: SpdmPal>(
         header_len: 0,
         cert_count: 0,
     };
-    let der = &payload[SPDM_CERT_CHAIN_HDR_LEN..];
+    let der = payload
+        .get(SPDM_CERT_CHAIN_HDR_LEN..)
+        .ok_or(SPDM_INVALID_REQUEST)?;
     if let Err(err) = continue_set_certificate_stream(pal, io, state.asym_algo(), &mut stream, der)
     {
         abort_set_certificate_stream(state, pal, io, &stream);
@@ -316,16 +318,18 @@ fn validate_der_stream_chunk(
 ) -> SpdmResult<()> {
     while !data.is_empty() {
         if stream.cert_remaining == 0 {
-            while !data.is_empty() {
-                if stream.header_len >= stream.header.len() {
-                    return Err(SPDM_INVALID_REQUEST);
-                }
-                stream.header[stream.header_len] = data[0];
+            while let Some((&byte, rest)) = data.split_first() {
+                *stream
+                    .header
+                    .get_mut(stream.header_len)
+                    .ok_or(SPDM_INVALID_REQUEST)? = byte;
                 stream.header_len += 1;
-                data = &data[1..];
-                if let Some(cert_len) =
-                    der_sequence_len_prefix(&stream.header[..stream.header_len])?
-                {
+                data = rest;
+                let header = stream
+                    .header
+                    .get(..stream.header_len)
+                    .ok_or(SPDM_INVALID_REQUEST)?;
+                if let Some(cert_len) = der_sequence_len_prefix(header)? {
                     if cert_len < stream.header_len {
                         return Err(SPDM_INVALID_REQUEST);
                     }
@@ -342,7 +346,7 @@ fn validate_der_stream_chunk(
         if stream.cert_remaining != 0 {
             let n = stream.cert_remaining.min(data.len());
             stream.cert_remaining -= n;
-            data = &data[n..];
+            data = data.get(n..).unwrap_or_default();
             if stream.cert_remaining == 0 {
                 stream.header_len = 0;
             }
@@ -354,16 +358,16 @@ fn validate_der_stream_chunk(
 /// Total DER length of the SEQUENCE `input` opens, or `None` when more header
 /// bytes are still needed. Errors on anything that is not a DER SEQUENCE.
 fn der_sequence_len_prefix(input: &[u8]) -> SpdmResult<Option<usize>> {
-    if input.len() < 2 {
-        if input.first().is_some_and(|b| *b != 0x30) {
-            return Err(SPDM_INVALID_REQUEST);
-        }
+    let [tag, rest @ ..] = input else {
         return Ok(None);
-    }
-    if input[0] != 0x30 {
+    };
+    if *tag != 0x30 {
         return Err(SPDM_INVALID_REQUEST);
     }
-    let len_byte = input[1];
+    let [len_byte, rest @ ..] = rest else {
+        return Ok(None);
+    };
+    let len_byte = *len_byte;
     let (header_len, content_len) = if len_byte & 0x80 == 0 {
         (2usize, len_byte as usize)
     } else {
@@ -371,11 +375,11 @@ fn der_sequence_len_prefix(input: &[u8]) -> SpdmResult<Option<usize>> {
         if len_len == 0 || len_len > 4 {
             return Err(SPDM_INVALID_REQUEST);
         }
-        if input.len() < 2 + len_len {
+        let Some(len_bytes) = rest.get(..len_len) else {
             return Ok(None);
-        }
+        };
         let mut content_len = 0usize;
-        for &byte in &input[2..2 + len_len] {
+        for &byte in len_bytes {
             content_len = content_len.checked_shl(8).ok_or(SPDM_INVALID_REQUEST)?;
             content_len = content_len
                 .checked_add(byte as usize)
@@ -507,7 +511,9 @@ fn validate_spdm_cert_chain(
         return Err(SPDM_INVALID_REQUEST);
     }
 
-    let der = &payload[SPDM_CERT_CHAIN_HDR_LEN..];
+    let der = payload
+        .get(SPDM_CERT_CHAIN_HDR_LEN..)
+        .ok_or(SPDM_INVALID_REQUEST)?;
     if der.is_empty() {
         return Err(SPDM_INVALID_REQUEST);
     }
@@ -526,7 +532,10 @@ fn validate_der_chain(der: &[u8]) -> SpdmResult<usize> {
     let mut offset = 0usize;
     let mut root_cert_len = None;
     while offset < der.len() {
-        let cert_len = der_sequence_len(&der[offset..]).ok_or(SPDM_INVALID_REQUEST)?;
+        let cert_len = der
+            .get(offset..)
+            .and_then(der_sequence_len)
+            .ok_or(SPDM_INVALID_REQUEST)?;
         if root_cert_len.is_none() {
             root_cert_len = Some(cert_len);
         }

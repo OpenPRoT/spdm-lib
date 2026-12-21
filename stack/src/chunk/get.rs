@@ -23,7 +23,8 @@ use zerocopy::{little_endian::U32, FromBytes};
 
 use crate::build::alloc_padded;
 use crate::error::{
-    SpdmResult, SPDM_INVALID_REQUEST, SPDM_UNEXPECTED_REQUEST, SPDM_VERSION_MISMATCH,
+    SpdmResult, SPDM_INVALID_REQUEST, SPDM_UNEXPECTED_REQUEST, SPDM_UNSPECIFIED,
+    SPDM_VERSION_MISMATCH,
 };
 use crate::stack::{ConnectionState, Phase};
 
@@ -100,7 +101,7 @@ pub(crate) fn handle_chunk_get<'a, Pal: SpdmPal>(
     let mut rsp = alloc_padded(pal, io, raw_len)?;
 
     {
-        let mut w = WireWriter::new(&mut rsp[head..]);
+        let mut w = WireWriter::new(rsp.get_mut(head..).ok_or(SPDM_UNSPECIFIED)?);
         w.write(&SpdmMsgHdrPdu::new(
             state.version,
             ReqRespCode::CHUNK_RESPONSE,

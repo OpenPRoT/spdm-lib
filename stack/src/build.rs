@@ -60,9 +60,9 @@ pub(crate) fn alloc_padded<'a, Pal: SpdmPal>(
     debug_assert!(align > 0 && align.is_power_of_two());
     let alloc_len = (raw_len + align - 1) & !(align - 1);
     let mut buf = pal.alloc_bytes(io, alloc_len)?;
-    for b in &mut buf[raw_len..alloc_len] {
-        *b = 0;
-    }
+    buf.get_mut(raw_len..alloc_len)
+        .ok_or(SPDM_UNSPECIFIED)?
+        .fill(0);
     Ok(buf)
 }
 
@@ -75,6 +75,17 @@ pub(crate) fn align_send_len<Pal: SpdmPal>(pal: &Pal, len: usize) -> SpdmResult<
     len.checked_add(align - 1)
         .map(|n| (n / align) * align)
         .ok_or(SPDM_UNSPECIFIED)
+}
+
+/// The `spdm_len` bytes of SPDM message in `resp`, a response from
+/// [`build_response`], without the transport header and padding.
+pub(crate) fn spdm_message<'b, Pal: SpdmPal>(
+    pal: &Pal,
+    resp: &'b [u8],
+    spdm_len: usize,
+) -> SpdmResult<&'b [u8]> {
+    let head = pal.header_size();
+    resp.get(head..head + spdm_len).ok_or(SPDM_UNSPECIFIED)
 }
 
 /// Allocates and encodes an SPDM response.
@@ -163,7 +174,7 @@ pub(crate) fn build_error_response<'a, Pal: SpdmPal>(
     let head = pal.header_size();
     let raw_len = head + SpdmMsgHdrPdu::SIZE + 2 + error.extended_data().len();
     let mut buf = alloc_padded(pal, io, raw_len)?;
-    encode_error_response(&mut buf[head..], version, error)?;
+    encode_error_response(buf.get_mut(head..).ok_or(SPDM_UNSPECIFIED)?, version, error)?;
     Ok(buf)
 }
 
