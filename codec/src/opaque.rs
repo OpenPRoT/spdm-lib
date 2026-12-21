@@ -86,11 +86,9 @@ impl<'a> OpaqueDataReader<'a> {
         let mut r = WireReader::new(opaque_data);
 
         // GeneralOpaqueDataHdr
-        let total_elements = r.take(1)?[0];
-        let reserved = r.take(3)?;
-        if reserved.iter().any(|&byte| byte != 0) {
+        let [total_elements, 0, 0, 0] = *r.take_array()? else {
             return Err(WireError);
-        }
+        };
         Ok(OpaqueDataReader {
             total_elements,
             parsed_elements: 0,
@@ -108,11 +106,9 @@ impl<'a> OpaqueDataReader<'a> {
             return Ok(None);
         }
 
-        let id = self.opaque_list.take(1)?[0];
-        let vendor_id_len = self.opaque_list.take(1)?[0];
+        let [id, vendor_id_len] = *self.opaque_list.take_array()?;
         let vendor_id = self.opaque_list.take(vendor_id_len as usize)?;
-        let data_len_bytes = self.opaque_list.take(2)?;
-        let data_len = u16::from_le_bytes([data_len_bytes[0], data_len_bytes[1]]) as usize;
+        let data_len = u16::from_le_bytes(*self.opaque_list.take_array()?) as usize;
         let opaque_element_data = self.opaque_list.take(data_len)?;
         // Padding for 4 byte alignment (4 byte fixed fields + variable data + padding).
         let padding_len = (4 - ((vendor_id_len as usize + data_len) & 3)) & 3;
@@ -202,22 +198,20 @@ pub fn parse_supported_versions(opaque: &[u8]) -> Result<SupportedVersions, Wire
         let mut r = WireReader::new(element.opaque_element_data);
 
         // SmOpaqueElementDataHdr
-        let sm_data_version = r.take(1)?[0];
-        let sm_data_id = r.take(1)?[0];
+        let [sm_data_version, sm_data_id] = *r.take_array()?;
         if sm_data_version != SM_DATA_VERSION || sm_data_id != DATA_ID_SUPPORTED_VERSION_LIST {
             continue;
         }
 
         // Version count
-        let version_count = r.take(1)?[0];
+        let [version_count] = *r.take_array()?;
         if version_count == 0 || version_count as usize > MAX_SM_VERSION_COUNT {
             return Err(WireError);
         }
 
         let mut versions = [[0u8; 2]; MAX_SM_VERSION_COUNT];
         for v in versions.iter_mut().take(version_count as usize) {
-            let vb = r.take(2)?;
-            v.copy_from_slice(vb);
+            *v = *r.take_array()?;
         }
 
         if !r.is_empty() {
@@ -252,7 +246,7 @@ pub fn select_version(offered: &SupportedVersions) -> Result<SmVersion, WireErro
     // SmVersion bitfield: major[15:12]=1, minor[11:8]=1, update[7:4]=0, alpha[3:0]=0
     let our_version: SmVersion = [0x00, 0x11]; // LE: byte0=update|alpha=0x00, byte1=major|minor=0x11
 
-    for v in &offered.versions[..offered.count as usize] {
+    for v in offered.versions.iter().take(offered.count as usize) {
         // Match on major.minor only (ignore update/alpha)
         if v[1] == our_version[1] {
             return Ok(*v);

@@ -125,8 +125,8 @@ impl ParsedVersionRsp {
         for _ in 0..entry_count {
             let entry: &VersionNumberEntry = r.read()?;
             if let Some(v) = SpdmVersion::from_u8(entry.major_minor) {
-                if kept < Self::MAX_ENTRIES {
-                    versions[kept] = Some(v);
+                if let Some(slot) = versions.get_mut(kept) {
+                    *slot = Some(v);
                     kept += 1;
                 }
             }

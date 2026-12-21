@@ -307,23 +307,16 @@ impl<'a> ParsedMeasurementsRsp<'a> {
         sig_len: usize,
         has_requester_context: bool,
     ) -> Result<Self, WireError> {
-        if body.len() < sig_len {
-            return Err(WireError);
-        }
-        let no_sig_len = body.len() - sig_len;
-        let no_sig_prefix = &body[..no_sig_len];
-        let signature = &body[no_sig_len..];
+        let no_sig_len = body.len().checked_sub(sig_len).ok_or(WireError)?;
+        let (no_sig_prefix, signature) = body.split_at_checked(no_sig_len).ok_or(WireError)?;
 
         let mut r = WireReader::new(no_sig_prefix);
-        let total = r.take(1)?[0];
-        let slot_id = r.take(1)?[0] & 0x0F;
-        let number_of_blocks = r.take(1)?[0];
-        let rec_len_bytes = r.take(3)?;
-        let rec_len =
-            u32::from_le_bytes([rec_len_bytes[0], rec_len_bytes[1], rec_len_bytes[2], 0]) as usize;
+        let [total, slot_id, number_of_blocks, len0, len1, len2] = *r.take_array()?;
+        let slot_id = slot_id & 0x0F;
+        let rec_len = u32::from_le_bytes([len0, len1, len2, 0]) as usize;
         let measurement_record = r.take(rec_len)?;
         let nonce = r.take(SPDM_NONCE_LEN)?;
-        let opaque_len = u16::from_le_bytes(r.take(2)?.try_into().map_err(|_| WireError)?);
+        let opaque_len = u16::from_le_bytes(*r.take_array()?);
         r.skip(opaque_len as usize)?;
         if has_requester_context {
             r.skip(REQUESTER_CONTEXT_LEN)?;
