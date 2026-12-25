@@ -172,7 +172,8 @@ impl CertificateLargeResponse {
                 writer
                     .write(&CertificateLargeRspBody {
                         param1: GetCertificateParam1::new()
-                            .with_slot_id(self.slot_id)
+                            .with_slot_id_checked(self.slot_id)
+                            .map_err(|_| spdm_errors::codes::INVARIANT)?
                             .with_large_cert_chain(true),
                         param2: self.param2,
                         portion_length: U16::new(0),
