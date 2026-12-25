@@ -27,6 +27,7 @@ use std::vec;
 use std::vec::Vec;
 use zerocopy::{little_endian::U16, little_endian::U32, FromBytes};
 
+use crate::certificate::CertificateLargeResponse;
 use crate::error::{SPDM_DATA_TOO_LARGE, SPDM_LARGE_RESPONSE, SPDM_UNSPECIFIED};
 
 use crate::test_support as support;
@@ -435,4 +436,20 @@ fn test_get_certificate_v14_with_mldsa87_negotiated() {
     };
     assert_eq!(body, &wanted_body);
     assert!(payload.is_empty());
+}
+
+/// `SlotID` is 4 bits wide. A larger slot is an error, not a panic.
+#[test]
+fn test_large_certificate_header_rejects_slot_id_above_15() {
+    let pal = TestPal::default();
+    let io = TestIo::message(Vec::new());
+    let fill_header = |slot_id| {
+        let rsp =
+            CertificateLargeResponse::new(slot_id, 0, SpdmPalAsymAlgo::EccP384, 0, 0, 0, true);
+        let mut hdr = [0u8; SpdmMsgHdrPdu::SIZE + CertificateLargeRspBody::SIZE];
+        rsp.fill_chunk(&pal, &io, SpdmVersion::V14, 0, &mut hdr)
+    };
+
+    assert_eq!(fill_header(15), Ok(()));
+    assert_eq!(fill_header(16), Err(spdm_errors::codes::INVARIANT));
 }
