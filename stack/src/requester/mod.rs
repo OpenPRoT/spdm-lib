@@ -57,6 +57,14 @@ pub const CHUNK_NOT_NEGOTIATED: PalErrorCode =
 pub const REQUEST_TOO_LARGE: PalErrorCode =
     PalErrorCode::new(domain::SPDM, SUBDOMAIN_LOCAL, 0x0101);
 
+/// Copies the first `len` bytes of `src` into `dst` and returns the copy.
+fn copy_prefix<'a>(dst: &'a mut [u8], src: &[u8], len: usize) -> PalResult<&'a [u8]> {
+    let src = src.get(..len).ok_or(spdm_errors::codes::INVARIANT)?;
+    let dst = dst.get_mut(..len).ok_or(spdm_errors::codes::INVARIANT)?;
+    dst.copy_from_slice(src);
+    Ok(dst)
+}
+
 /// Transport seam for a requester: send a fully-encoded SPDM request and read
 /// back the responder's SPDM response into `buf`, returning its length.
 ///

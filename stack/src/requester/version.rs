@@ -40,21 +40,17 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             .map_err(|_| INVARIANT)?;
         let len = w.position();
         let mut out = [0u8; SpdmMsgHdrPdu::SIZE + GetVersionReqBody::SIZE];
-        out.copy_from_slice(&self.buf[..len]);
-        self.transport.send(&out)?;
+        let out = super::copy_prefix(&mut out, &self.buf, len)?;
+        self.transport.send(out)?;
         // VCA starts with the GET_VERSION request.
-        self.append_vca(&out)?;
+        self.append_vca(out)?;
 
         // Receive response.
         let n = self.transport.recv(&mut self.buf)?;
         // Copy the response out of the scratch buffer so we can both parse it and
         // feed it to the transcript without aliasing `self`.
         let mut resp = [0u8; 64];
-        if n > resp.len() {
-            return Err(INVARIANT);
-        }
-        resp[..n].copy_from_slice(&self.buf[..n]);
-        let msg = &resp[..n];
+        let msg = super::copy_prefix(&mut resp, &self.buf, n)?;
 
         let (hdr, body) = SpdmMsgHdrPdu::ref_from_prefix(msg).map_err(|_| INVARIANT)?;
         if hdr.code != ReqRespCode::VERSION {

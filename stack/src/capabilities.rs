@@ -33,7 +33,7 @@ use spdm_codec::{
 use spdm_traits::{PalBytes, SpdmPal, SpdmPalAlloc, SpdmPalIo, SpdmPalIoTransport};
 use zerocopy::FromBytes;
 
-use crate::build::build_response;
+use crate::build::{build_response, spdm_message};
 use crate::error::{
     SpdmResult, SPDM_INVALID_REQUEST, SPDM_UNEXPECTED_REQUEST, SPDM_VERSION_MISMATCH,
 };
@@ -109,8 +109,11 @@ pub(crate) fn handle_get_capabilities<'a, Pal: SpdmPal>(
     state.advertised_cap_flags = flags;
     let data_transfer_size = state.local_data_transfer_size(pal);
     // MaxSPDMmsgSize covers all buffered and streamed inbound request paths.
+    // SPDM requires it to be at least DataTransferSize.
     let max_spdm_msg_size = if flags.contains(CapFlags::CHUNK) && accepts_large_requests {
         pal.max_inbound_spdm_request_size()
+            .max(data_transfer_size)
+            .min(u32::MAX as usize)
     } else {
         data_transfer_size
     } as u32;
@@ -126,11 +129,10 @@ pub(crate) fn handle_get_capabilities<'a, Pal: SpdmPal>(
     let resp = build_response(pal, io, version, &body)?;
 
     // SPDM: GET_CAPABILITIES + CAPABILITIES contribute to VCA.
-    let head = pal.header_size();
     state.transcript.append_vca(pal, io.request())?;
     state
         .transcript
-        .append_vca(pal, &resp[head..head + spdm_len])?;
+        .append_vca(pal, spdm_message(pal, &resp, spdm_len)?)?;
 
     state.phase = Phase::AfterCapabilities;
     Ok(resp)

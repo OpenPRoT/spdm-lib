@@ -416,14 +416,6 @@ impl<Pal: SpdmPal, const MAX_SESSIONS: usize, Vdm: SpdmVdmBackend>
     /// If the PAL cannot hold at least one transport-sized large message,
     /// `CHUNK` is removed from the advertised capabilities.
     pub fn with_vdm_backend(pal: Pal, vdm_backend: Vdm) -> Self {
-        assert!(
-            pal.max_inbound_spdm_request_size() >= pal.mtu(),
-            "MaxSPDMmsgSize must be at least DataTransferSize"
-        );
-        assert!(
-            pal.max_inbound_spdm_request_size() <= u32::MAX as usize,
-            "MaxSPDMmsgSize exceeds the SPDM field width"
-        );
         let mut state = ConnectionState::<Pal::State, <Pal as SpdmPalAlloc>::LargeBuf>::default();
         if pal.large_buffered_msg_capacity() < pal.mtu() {
             state.cap_flags =
@@ -462,9 +454,8 @@ impl<Pal: SpdmPal, const MAX_SESSIONS: usize, Vdm: SpdmVdmBackend>
             #[cfg(feature = "debug-trace")]
             {
                 let r = io.request();
-                let n = r.len().min(8);
                 let _ = write!(&mut console, "[spdm] req len={}", r.len());
-                for x in &r[..n] {
+                for x in r.iter().take(8) {
                     let _ = write!(&mut console, " {x:02x}");
                 }
                 let _ = writeln!(&mut console);
@@ -485,10 +476,9 @@ impl<Pal: SpdmPal, const MAX_SESSIONS: usize, Vdm: SpdmVdmBackend>
                             #[cfg(feature = "debug-trace")]
                             {
                                 let head = self.pal.header_size();
-                                let body = &rsp[head..];
-                                let n = body.len().min(8);
+                                let body = rsp.get(head..).unwrap_or_default();
                                 let _ = write!(&mut console, "[spdm] rsp len={}", body.len());
-                                for x in &body[..n] {
+                                for x in body.iter().take(8) {
                                     let _ = write!(&mut console, " {x:02x}");
                                 }
                                 let _ = writeln!(&mut console);
@@ -848,14 +838,13 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
     let length = hdr.length as usize;
 
     // length = ciphertext_len + tag_len
-    if payload.len() < length || length < AES_256_GCM_TAG_SIZE {
-        return Err(SPDM_INVALID_REQUEST);
-    }
-    let ct_len = length - AES_256_GCM_TAG_SIZE;
-    let ciphertext = &payload[..ct_len];
-    let tag: &[u8; AES_256_GCM_TAG_SIZE] = payload[ct_len..ct_len + AES_256_GCM_TAG_SIZE]
-        .try_into()
-        .map_err(|_| SPDM_INVALID_REQUEST)?;
+    let ct_len = length
+        .checked_sub(AES_256_GCM_TAG_SIZE)
+        .ok_or(SPDM_INVALID_REQUEST)?;
+    let (ciphertext, rest) = payload
+        .split_at_checked(ct_len)
+        .ok_or(SPDM_INVALID_REQUEST)?;
+    let tag: &[u8; AES_256_GCM_TAG_SIZE] = rest.first_chunk().ok_or(SPDM_INVALID_REQUEST)?;
 
     let decrypt_key_type = match sessions.find(session_id).ok_or(SPDM_UNSPECIFIED)?.state {
         SessionState::HandshakeInProgress => SessionKeyType::RequestHandshakeKey,
@@ -886,7 +875,7 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
                 aad,
                 ciphertext,
                 tag,
-                &mut plaintext[..ct_len],
+                plaintext.get_mut(..ct_len).ok_or(SPDM_UNSPECIFIED)?,
             )
             .map_err(|_| SPDM_DECRYPT_ERROR)?
             != ct_len

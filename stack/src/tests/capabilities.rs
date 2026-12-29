@@ -387,3 +387,32 @@ fn max_spdm_msg_size_is_data_transfer_size_without_large_requests() {
         rsp_u32(&rsp, DTS_OFFSET)
     );
 }
+
+#[test]
+fn max_spdm_msg_size_is_clamped_to_the_spdm_range() {
+    for max_inbound_spdm_request_size in [100, usize::MAX] {
+        let pal = TestPal {
+            max_inbound_spdm_request_size,
+            ..TestPal::default()
+        };
+        let mut state = ConnectionState::<TestHashState, Vec<u8>>::default();
+        state.phase = Phase::AfterVersion;
+        let io = TestIo::message(capabilities_request(
+            SpdmVersion::V12,
+            0,
+            0,
+            CapFlags::CHUNK,
+            2048,
+            2048,
+        ));
+
+        let rsp = capabilities::handle_get_capabilities(&mut state, &pal, &io, true).unwrap();
+
+        let expected = if max_inbound_spdm_request_size == usize::MAX {
+            u32::MAX
+        } else {
+            rsp_u32(&rsp, DTS_OFFSET)
+        };
+        assert_eq!(rsp_u32(&rsp, MAX_MSG_SIZE_OFFSET), expected);
+    }
+}

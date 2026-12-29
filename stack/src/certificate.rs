@@ -32,7 +32,7 @@ use spdm_traits::{
 };
 use zerocopy::{little_endian::U16, FromBytes};
 
-use crate::build::{build_error_response, build_response};
+use crate::build::{build_error_response, build_response, spdm_message};
 use crate::chunk::LargeResponse;
 use crate::error::{
     SpdmResult, SPDM_DATA_TOO_LARGE, SPDM_INVALID_REQUEST, SPDM_LARGE_RESPONSE,
@@ -164,7 +164,10 @@ impl CertificateLargeResponse {
         let mut written = 0;
         if offset < hdr_size {
             let mut hdr = [0u8; CERTIFICATE_LARGE_RESPONSE_HEADER_SIZE];
-            let mut writer = WireWriter::new(&mut hdr[..hdr_size]);
+            let mut writer = WireWriter::new(
+                hdr.get_mut(..hdr_size)
+                    .ok_or(spdm_errors::codes::INVARIANT)?,
+            );
             writer
                 .write(&SpdmMsgHdrPdu::new(version, ReqRespCode::CERTIFICATE))
                 .map_err(|_| spdm_errors::codes::INVARIANT)?;
@@ -215,7 +218,8 @@ impl CertificateLargeResponse {
                 self.slot_id,
                 self.asym_algo,
                 cert_offset,
-                &mut dst[written..],
+                dst.get_mut(written..)
+                    .ok_or(spdm_errors::codes::INVARIANT)?,
             )?;
         }
         Ok(())
@@ -383,11 +387,10 @@ pub(crate) fn handle_get_certificate<'a, Pal: SpdmPal>(
         (resp, spdm_len)
     };
 
-    let head = pal.header_size();
     state.transcript.append_m1(pal, spdm_msg)?;
     state
         .transcript
-        .append_m1(pal, &resp[head..head + spdm_len])?;
+        .append_m1(pal, spdm_message(pal, &resp, spdm_len)?)?;
 
     state.phase = Phase::AfterCertificate;
     Ok((resp, spdm_len))
@@ -453,7 +456,10 @@ pub(crate) fn fill_cert_chain_portion<Pal: SpdmPal>(
     // Remaining bytes (if any) come from the raw DER chain.
     if written < dst.len() {
         let der_offset = (offset + written) - SPDM_CERT_CHAIN_HDR_LEN;
-        let n = pal.read_cert_chain(io, slot, asym_algo, der_offset, &mut dst[written..])?;
+        let rest = dst
+            .get_mut(written..)
+            .ok_or(spdm_errors::codes::INVARIANT)?;
+        let n = pal.read_cert_chain(io, slot, asym_algo, der_offset, rest)?;
         if n != dst.len() - written {
             return Err(spdm_errors::codes::INVARIANT);
         }

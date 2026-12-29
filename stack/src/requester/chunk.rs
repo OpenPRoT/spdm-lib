@@ -83,10 +83,12 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
                     chunk_seq_num: U16::new(u16::try_from(seq).map_err(|_| INVARIANT)?),
                 };
                 let end = SpdmMsgHdrPdu::SIZE + ChunkGetReqBodyV13::SIZE;
-                req[SpdmMsgHdrPdu::SIZE..end].copy_from_slice(body.as_bytes());
+                req.get_mut(SpdmMsgHdrPdu::SIZE..end)
+                    .ok_or(INVARIANT)?
+                    .copy_from_slice(body.as_bytes());
                 end
             };
-            self.transport.send(&req[..len])?;
+            self.transport.send(req.get(..len).ok_or(INVARIANT)?)?;
 
             let n = self.transport.recv(&mut self.buf)?;
             let msg = self.buf.get(..n).ok_or(INVARIANT)?;

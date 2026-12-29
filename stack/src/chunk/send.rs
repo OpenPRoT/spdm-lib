@@ -161,7 +161,7 @@ fn build_chunk_send_ack<'a, Pal: SpdmPal>(
         head + SpdmMsgHdrPdu::SIZE + ChunkSendAckBodyV14::SIZE + response_to_large_request.len()
     };
     let mut rsp = alloc_padded(pal, io, raw_len)?;
-    let mut w = WireWriter::new(&mut rsp[head..]);
+    let mut w = WireWriter::new(rsp.get_mut(head..).ok_or(SPDM_UNSPECIFIED)?);
     w.write(&SpdmMsgHdrPdu::new(version, ReqRespCode::CHUNK_SEND_ACK))?;
     if version <= SpdmVersion::V13 {
         w.write(&ChunkSendAckBodyV13 {
@@ -334,11 +334,10 @@ fn process_first_chunk<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
     session_id: Option<u32>,
     set_certificate_allowed: bool,
 ) -> Result<(), ()> {
-    let Some(size_bytes) = rest.first_chunk::<4>() else {
+    let Some((size_bytes, chunk_data)) = rest.split_first_chunk::<4>() else {
         return Err(());
     };
     let large_msg_size = u32::from_le_bytes(*size_bytes) as usize;
-    let chunk_data = &rest[4..];
 
     // `chunk_size` is authoritative for the SPDM message length; anything past it
     // is transport framing, not SPDM. Taking the slice first also proves
@@ -378,7 +377,11 @@ fn process_first_chunk<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
                 data: [0; super::STREAM_PREFIX_CAPACITY],
                 len: chunk.len(),
             };
-            prefix.data[..chunk.len()].copy_from_slice(chunk);
+            prefix
+                .data
+                .get_mut(..chunk.len())
+                .ok_or(())?
+                .copy_from_slice(chunk);
             if required_len > prefix.data.len() {
                 return Err(());
             }
@@ -488,7 +491,7 @@ fn process_next_chunk<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
         Some(ActiveLargeRequest::Prefix(_)) => {
             let consumed =
                 continue_setcert_prefix(state, pal, io, handle, chunk).map_err(|_| ())?;
-            let remaining = &chunk[consumed..];
+            let remaining = chunk.get(consumed..).ok_or(())?;
             if !remaining.is_empty() {
                 let active = state.large_msg_ctx.active_request_mut().ok_or(())?;
                 match active {
@@ -559,8 +562,7 @@ fn continue_setcert_prefix<Pal: SpdmPal>(
     chunk: &[u8],
 ) -> SpdmResult<usize> {
     let large_msg_size = state.large_msg_ctx.state.large_msg_size as usize;
-    let mut prefix_data = [0u8; super::STREAM_PREFIX_CAPACITY];
-    let (prefix_len, consumed, complete) = {
+    let (prefix_data, prefix_len, consumed, complete) = {
         let Some(ActiveLargeRequest::Prefix(prefix)) = state.large_msg_ctx.active_request_mut()
         else {
             return Err(SPDM_INVALID_REQUEST);
@@ -569,13 +571,14 @@ fn continue_setcert_prefix<Pal: SpdmPal>(
             .checked_sub(prefix.len)
             .ok_or(SPDM_INVALID_REQUEST)?;
         let consumed = needed.min(chunk.len());
-        if prefix.len + consumed > prefix.data.len() {
-            return Err(SPDM_INVALID_REQUEST);
-        }
-        prefix.data[prefix.len..prefix.len + consumed].copy_from_slice(&chunk[..consumed]);
+        prefix
+            .data
+            .get_mut(prefix.len..prefix.len + consumed)
+            .ok_or(SPDM_INVALID_REQUEST)?
+            .copy_from_slice(chunk.get(..consumed).ok_or(SPDM_INVALID_REQUEST)?);
         prefix.len += consumed;
-        prefix_data[..prefix.len].copy_from_slice(&prefix.data[..prefix.len]);
         (
+            prefix.data,
             prefix.len,
             consumed,
             prefix.len >= SET_CERT_STREAM_PREFIX_LEN,
@@ -587,7 +590,7 @@ fn continue_setcert_prefix<Pal: SpdmPal>(
             pal,
             io,
             large_msg_size,
-            &prefix_data[..prefix_len],
+            prefix_data.get(..prefix_len).ok_or(SPDM_INVALID_REQUEST)?,
         )?;
         state
             .large_msg_ctx
@@ -677,29 +680,21 @@ fn try_start_streaming_request<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
             }
             let vendor_id = rest.get(..vendor_id_len).ok_or(SPDM_INVALID_REQUEST)?;
             let req_len_offset = vendor_id_len;
+            let len_fields = rest.get(req_len_offset..).ok_or(SPDM_INVALID_REQUEST)?;
             let (req_len, payload_start) = if is_large {
-                let rsvd_bytes = rest
-                    .get(req_len_offset..req_len_offset + 2)
-                    .ok_or(SPDM_INVALID_REQUEST)?;
-                if u16::from_le_bytes([rsvd_bytes[0], rsvd_bytes[1]]) != 0 {
+                // Reserved(2), then the 4-byte length.
+                let &[0, 0, l0, l1, l2, l3, ..] = len_fields else {
                     return Err(SPDM_INVALID_REQUEST);
-                }
-                let req_len_bytes = rest
-                    .get(req_len_offset + 2..req_len_offset + 6)
-                    .ok_or(SPDM_INVALID_REQUEST)?;
-                let req_len = u32::from_le_bytes([
-                    req_len_bytes[0],
-                    req_len_bytes[1],
-                    req_len_bytes[2],
-                    req_len_bytes[3],
-                ]) as usize;
-                (req_len, req_len_offset + 6)
+                };
+                (
+                    u32::from_le_bytes([l0, l1, l2, l3]) as usize,
+                    req_len_offset + 6,
+                )
             } else {
-                let req_len_bytes = rest
-                    .get(req_len_offset..req_len_offset + 2)
-                    .ok_or(SPDM_INVALID_REQUEST)?;
-                let req_len = u16::from_le_bytes([req_len_bytes[0], req_len_bytes[1]]) as usize;
-                (req_len, req_len_offset + 2)
+                let &[l0, l1, ..] = len_fields else {
+                    return Err(SPDM_INVALID_REQUEST);
+                };
+                (u16::from_le_bytes([l0, l1]) as usize, req_len_offset + 2)
             };
             let payload = rest.get(payload_start..).ok_or(SPDM_INVALID_REQUEST)?;
             let expected = SpdmMsgHdrPdu::SIZE
@@ -846,7 +841,9 @@ fn build_final_chunk_send_ack<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_S
         handle,
         chunk_seq_num,
         early_error,
-        &response_to_large_request[..response_len],
+        response_to_large_request
+            .get(..response_len)
+            .ok_or(SPDM_UNSPECIFIED)?,
     )
 }
 
@@ -899,7 +896,9 @@ fn finish_streamed_request<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
                         slot_id,
                         0,
                     ];
-                    response_to_large_request[..bytes.len()].copy_from_slice(&bytes);
+                    *response_to_large_request
+                        .first_chunk_mut()
+                        .ok_or(SPDM_UNSPECIFIED)? = bytes;
                     (bytes.len(), false)
                 }
                 Err(spdm) => {
@@ -948,7 +947,9 @@ fn finish_streamed_request<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
                 // the backend only gets the inline area.
                 let mut empty_large = [];
                 let outcome = vdm.finish_vdm_stream(VdmResponseBuffer {
-                    inline: &mut response_to_large_request[envelope_len..],
+                    inline: response_to_large_request
+                        .get_mut(envelope_len..)
+                        .ok_or(SPDM_UNSPECIFIED)?,
                     large: &mut empty_large,
                     alloc: pal,
                     io,
@@ -963,7 +964,9 @@ fn finish_streamed_request<Pal: SpdmPal, Vdm: SpdmVdmBackend>(
                                 vendor_id,
                                 payload_len,
                                 is_large,
-                                &mut response_to_large_request[..envelope_len],
+                                response_to_large_request
+                                    .get_mut(..envelope_len)
+                                    .ok_or(SPDM_UNSPECIFIED)?,
                             )
                             .is_err();
                         if invalid_response {
@@ -1137,8 +1140,7 @@ fn build_final_chunked_key_exchange_response<'a, Pal: SpdmPal, const MAX_SESSION
                 return Ok(resp);
             }
 
-            let head = pal.header_size();
-            let spdm = resp.get(head..head + spdm_len).ok_or(SPDM_UNSPECIFIED)?;
+            let spdm = crate::build::spdm_message(pal, &resp, spdm_len)?;
             build_chunk_send_ack(pal, io, state.version, false, handle, chunk_seq_num, spdm)
         }
         Err(err) => build_chunk_send_error_ack(pal, io, state.version, handle, chunk_seq_num, err),
