@@ -15,8 +15,8 @@
 //! Requester step: `NEGOTIATE_ALGORITHMS` → `ALGORITHMS` (DSP0274 §10.4).
 
 use spdm_codec::{
-    AlgStructEntry, NegotiateAlgorithmsReq, ParsedAlgorithmsRsp, PqcAsymAlgos, ReqRespCode,
-    RequestBody, SpdmMsgHdrPdu, SpdmVersion, WireWriter,
+    AlgStructEntry, AsymAlgos, HashAlgos, NegotiateAlgorithmsReq, ParsedAlgorithmsRsp,
+    PqcAsymAlgos, ReqRespCode, RequestBody, SpdmMsgHdrPdu, SpdmVersion, WireWriter,
 };
 use spdm_errors::{codes::INVARIANT, PalResult};
 use spdm_traits::{SpdmPalAsymAlgo, SpdmPalHash, SpdmPalRng};
@@ -73,15 +73,23 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
         resp[..n].copy_from_slice(&self.buf[..n]);
         let msg = &resp[..n];
         let (hdr, body) = SpdmMsgHdrPdu::ref_from_prefix(msg).map_err(|_| INVARIANT)?;
-        if hdr.code != ReqRespCode::ALGORITHMS {
+        if hdr.code != ReqRespCode::ALGORITHMS || hdr.version != version.to_u8() {
             return Err(INVARIANT);
         }
         let parsed = ParsedAlgorithmsRsp::parse(body).map_err(|_| INVARIANT)?;
         // ALGORITHMS response contributes to VCA.
         self.append_vca(msg)?;
 
+        // The transcripts are hashed with SHA-384 only.
+        if parsed.base_hash_sel.into_bits() != HashAlgos::SHA_384.into_bits()
+            || !cfg.base_hash_algo.contains(HashAlgos::SHA_384)
+        {
+            return Err(INVARIANT);
+        }
+
         // The connection signs with exactly one algorithm. Accept only what we
-        // offered; anything else (or a PQC choice before 1.4) is a protocol error.
+        // offered; anything else is a protocol error. PqcAsymSel is reserved
+        // before 1.4, so it is ignored there.
         self.sig_algo = if version >= SpdmVersion::V14 && !parsed.pqc_asym_sel.is_empty() {
             if !parsed.base_asym_sel.is_empty()
                 || parsed.pqc_asym_sel.into_bits() != PqcAsymAlgos::ML_DSA_87.into_bits()
@@ -91,8 +99,111 @@ impl<T: RequesterTransport, H: SpdmPalHash, R: SpdmPalRng, V: PeerVerifier>
             }
             SpdmPalAsymAlgo::MlDsa87
         } else {
+            if parsed.base_asym_sel.into_bits() != AsymAlgos::ECDSA_ECC_NIST_P384.into_bits()
+                || !cfg.base_asym_algo.contains(AsymAlgos::ECDSA_ECC_NIST_P384)
+            {
+                return Err(INVARIANT);
+            }
             SpdmPalAsymAlgo::EccP384
         };
         Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::vec::Vec;
+
+    use spdm_codec::{
+        AeadAlgos, AlgorithmsRsp, DheAlgos, KeyScheduleAlgos, MeasHashAlgos, MeasSpec,
+        OtherParamSupport, ResponseBody,
+    };
+
+    use super::*;
+    use crate::requester::test_support::scripted_requester;
+
+    fn algorithms(
+        version: SpdmVersion,
+        asym: AsymAlgos,
+        hash: HashAlgos,
+        pqc: PqcAsymAlgos,
+    ) -> Vec<u8> {
+        let rsp = AlgorithmsRsp {
+            measurement_spec_sel: MeasSpec::DMTF,
+            other_param_support: OtherParamSupport::OPAQUE_DATA_FMT1,
+            meas_hash_algo: MeasHashAlgos::SHA_384,
+            base_asym_sel: asym,
+            base_hash_sel: hash,
+            pqc_asym_sel: pqc,
+            alg_structs: [
+                Some(AlgStructEntry::dhe(DheAlgos::SECP_384_R1)),
+                Some(AlgStructEntry::aead(AeadAlgos::AES_256_GCM)),
+                Some(AlgStructEntry::key_schedule(KeyScheduleAlgos::SPDM)),
+                None,
+            ],
+        };
+        let mut buf = [0u8; 128];
+        let mut w = WireWriter::new(&mut buf);
+        rsp.encode_with_header(version, &mut w).unwrap();
+        let len = w.position();
+        buf[..len].to_vec()
+    }
+
+    fn negotiate(version: SpdmVersion, reply: Vec<u8>) -> PalResult<SpdmPalAsymAlgo> {
+        let mut r = scripted_requester(alloc::vec![reply], version);
+        r.negotiate_algorithms(version)?;
+        Ok(r.sig_algo)
+    }
+
+    const P384: AsymAlgos = AsymAlgos::ECDSA_ECC_NIST_P384;
+    const SHA384: HashAlgos = HashAlgos::SHA_384;
+
+    #[test]
+    fn accepts_offered_classical_selection() {
+        for version in [SpdmVersion::V12, SpdmVersion::V13, SpdmVersion::V14] {
+            let reply = algorithms(version, P384, SHA384, PqcAsymAlgos::EMPTY);
+            assert_eq!(negotiate(version, reply), Ok(SpdmPalAsymAlgo::EccP384));
+        }
+    }
+
+    #[test]
+    fn accepts_offered_pqc_selection() {
+        let version = SpdmVersion::V14;
+        let reply = algorithms(version, AsymAlgos::EMPTY, SHA384, PqcAsymAlgos::ML_DSA_87);
+        assert_eq!(negotiate(version, reply), Ok(SpdmPalAsymAlgo::MlDsa87));
+    }
+
+    #[test]
+    fn ignores_reserved_pqc_selection_before_1_4() {
+        let version = SpdmVersion::V13;
+        let reply = algorithms(version, P384, SHA384, PqcAsymAlgos::ML_DSA_87);
+        assert_eq!(negotiate(version, reply), Ok(SpdmPalAsymAlgo::EccP384));
+    }
+
+    #[test]
+    fn rejects_unoffered_or_missing_asym_selection() {
+        for version in [SpdmVersion::V12, SpdmVersion::V14] {
+            for asym in [AsymAlgos::EMPTY, AsymAlgos::ECDSA_ECC_NIST_P256] {
+                let reply = algorithms(version, asym, SHA384, PqcAsymAlgos::EMPTY);
+                assert_eq!(negotiate(version, reply), Err(INVARIANT));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_unoffered_or_missing_hash_selection() {
+        for hash in [HashAlgos::EMPTY, HashAlgos::SHA_256] {
+            let version = SpdmVersion::V13;
+            let reply = algorithms(version, P384, hash, PqcAsymAlgos::EMPTY);
+            assert_eq!(negotiate(version, reply), Err(INVARIANT));
+        }
+    }
+
+    #[test]
+    fn rejects_response_at_another_version() {
+        let reply = algorithms(SpdmVersion::V12, P384, SHA384, PqcAsymAlgos::EMPTY);
+        assert_eq!(negotiate(SpdmVersion::V13, reply), Err(INVARIANT));
     }
 }
