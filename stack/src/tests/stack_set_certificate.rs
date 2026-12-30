@@ -322,6 +322,78 @@ fn secured_chunked_set_certificate_succeeds() {
 }
 
 #[test]
+fn secured_set_certificate_writes_cert_chain() {
+    let pal = TestPal::default();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    let req = set_certificate_request(&pal);
+
+    let rsp = send_secured_chunk(&mut state, &mut sessions, &pal, session_id, &req);
+    assert_eq!(
+        secured_spdm_response(&rsp),
+        &[
+            SpdmVersion::V12.to_u8(),
+            ReqRespCode::SET_CERTIFICATE_RSP.0,
+            1,
+            0,
+        ]
+    );
+    assert_eq!(
+        pal.op.take(),
+        Some(StoreOp::Write {
+            slot: 1,
+            key_pair_id: 0,
+            cert_model: 2,
+            root_hash: test_digest(&pal.cert_chain[..TEST_ROOT_CERT_LEN]),
+            cert_chain: pal.cert_chain.to_vec(),
+        })
+    );
+}
+
+#[test]
+fn secured_set_certificate_erases_slot() {
+    let pal = TestPal::default();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    state.version = SpdmVersion::V13;
+    let req = [
+        SpdmVersion::V13.to_u8(),
+        ReqRespCode::SET_CERTIFICATE.0,
+        3 | (1 << 7),
+        0,
+    ];
+
+    let rsp = send_secured_chunk(&mut state, &mut sessions, &pal, session_id, &req);
+    assert_eq!(
+        secured_spdm_response(&rsp),
+        &[
+            SpdmVersion::V13.to_u8(),
+            ReqRespCode::SET_CERTIFICATE_RSP.0,
+            3,
+            0,
+        ]
+    );
+    assert_eq!(pal.op.take(), Some(StoreOp::Erase { slot: 3 }));
+}
+
+#[test]
+fn handshake_session_set_certificate_is_rejected() {
+    let pal = TestPal::default();
+    let (mut state, mut sessions, session_id) = handshake_session(&pal);
+    let req = set_certificate_request(&pal);
+
+    let rsp = send_secured_chunk(&mut state, &mut sessions, &pal, session_id, &req);
+    assert_eq!(
+        secured_spdm_response(&rsp),
+        &[
+            SpdmVersion::V12.to_u8(),
+            ReqRespCode::ERROR.0,
+            SPDM_UNEXPECTED_REQUEST.spec_byte(),
+            0,
+        ]
+    );
+    assert_eq!(pal.op.take(), None);
+}
+
+#[test]
 fn handshake_session_chunked_set_certificate_is_rejected() {
     let pal = chunked_set_certificate_pal();
     let (mut state, mut sessions, session_id) = handshake_session(&pal);
