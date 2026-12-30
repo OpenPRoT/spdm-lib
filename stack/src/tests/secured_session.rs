@@ -348,6 +348,53 @@ fn mctp_binding_wrong_sequence_number_is_a_decrypt_error() {
 }
 
 #[test]
+fn malformed_record_length_is_a_decrypt_error() {
+    for length in [AES_256_GCM_TAG_SIZE as u16 - 1, u16::MAX] {
+        let pal = mctp_pal();
+        let (mut state, mut sessions, session_id) = established_session(&pal);
+        let io = mctp_get_digests(session_id, 0, &[]);
+        let mut request = spdm_traits::SpdmPalIo::request(&io).to_vec();
+        // The MCTP header is Session ID (4), Sequence Number (2), Length (2).
+        request[6..8].copy_from_slice(&length.to_le_bytes());
+        let io = support::TestIo::secured(request);
+
+        let response = handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+            .unwrap()
+            .unwrap();
+        let (_, app_data) = secured_app_data(MCTP, &response);
+        assert_eq!(app_data[2], ReqRespCode::ERROR.0);
+        assert_eq!(app_data[3], crate::error::SPDM_DECRYPT_ERROR.spec_byte());
+        assert_eq!(pal.last_aead_decrypt_sequence.get(), None);
+        assert!(sessions.find(session_id).is_none());
+    }
+}
+
+#[test]
+fn record_without_decrypt_buffer_is_dropped() {
+    let pal = mctp_pal();
+    let (mut state, mut sessions, session_id) = established_session(&pal);
+    state.transcript.append_vca(&pal, b"VCA").unwrap();
+
+    pal.next_alloc_bytes_error
+        .set(Some(spdm_errors::codes::OUT_OF_MEMORY));
+    let io = mctp_get_digests(session_id, 0, &[]);
+    assert!(
+        handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+            .unwrap()
+            .is_none()
+    );
+    assert!(sessions.find(session_id).is_some());
+
+    // Neither sequence number moved, so the session carries on.
+    let response = handle_secured_request(&mut state, &mut sessions, &pal, &io, &NoVdmBackend)
+        .unwrap()
+        .unwrap();
+    let (header, app_data) = secured_app_data(MCTP, &response);
+    assert_eq!(header.sequence_number, 0);
+    assert_eq!(app_data[2], ReqRespCode::DIGESTS.0);
+}
+
+#[test]
 fn mctp_binding_rejects_app_data_without_message_type() {
     let pal = mctp_pal();
     let (mut state, mut sessions, session_id) = established_session(&pal);

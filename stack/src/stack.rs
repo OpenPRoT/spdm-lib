@@ -843,19 +843,22 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
     let binding = pal.secured_message_binding();
 
     // ── Parse secured message envelope ──────────────────────────────
+    // Nothing in the record is authenticated until the AEAD tag verifies, so
+    // a malformed record is a DecryptError, which ends the session, and never
+    // an error encrypted under the session keys.
     let (hdr, payload) =
-        SecuredMessageHeader::decode(req, binding).map_err(|_| SPDM_INVALID_REQUEST)?;
+        SecuredMessageHeader::decode(req, binding).map_err(|_| SPDM_DECRYPT_ERROR)?;
     let length = hdr.length as usize;
 
     // length = ciphertext_len + tag_len
     if payload.len() < length || length < AES_256_GCM_TAG_SIZE {
-        return Err(SPDM_INVALID_REQUEST);
+        return Err(SPDM_DECRYPT_ERROR);
     }
     let ct_len = length - AES_256_GCM_TAG_SIZE;
     let ciphertext = &payload[..ct_len];
     let tag: &[u8; AES_256_GCM_TAG_SIZE] = payload[ct_len..ct_len + AES_256_GCM_TAG_SIZE]
         .try_into()
-        .map_err(|_| SPDM_INVALID_REQUEST)?;
+        .map_err(|_| SPDM_DECRYPT_ERROR)?;
 
     let decrypt_key_type = match sessions.find(session_id).ok_or(SPDM_UNSPECIFIED)?.state {
         SessionState::HandshakeInProgress => SessionKeyType::RequestHandshakeKey,
@@ -864,10 +867,15 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
 
     let aad = req
         .get(..secured_message_header_size(binding))
-        .ok_or(SPDM_INVALID_REQUEST)?;
+        .ok_or(SPDM_DECRYPT_ERROR)?;
 
     // ── Decrypt ─────────────────────────────────────────────────────
-    let mut plaintext = pal.alloc_bytes(io, ct_len)?;
+    // Drop the record if there is no buffer to decrypt into: an encrypted
+    // ERROR would consume a response sequence number for a record that may
+    // not come from the Requester.
+    let mut plaintext = pal
+        .alloc_bytes(io, ct_len)
+        .map_err(|_| SpdmError::no_response())?;
     {
         let session = sessions.find_mut(session_id).ok_or(SPDM_UNSPECIFIED)?;
         let sequence_number = session

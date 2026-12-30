@@ -147,6 +147,8 @@ pub struct TestPal {
     pub hash_finishes: RefCell<Vec<Vec<u8>>>,
     pub aead_decrypt_error: Cell<Option<PalErrorCode>>,
     pub last_aead_decrypt_sequence: Cell<Option<u64>>,
+    /// Fails the next `alloc_bytes` call only.
+    pub next_alloc_bytes_error: Cell<Option<PalErrorCode>>,
 }
 
 /// Signing input captured by [`TestPal::sign`], owned so tests can assert on it
@@ -201,6 +203,7 @@ impl Default for TestPal {
             hash_finishes: RefCell::new(Vec::new()),
             aead_decrypt_error: Cell::new(None),
             last_aead_decrypt_sequence: Cell::new(None),
+            next_alloc_bytes_error: Cell::new(None),
         }
     }
 }
@@ -239,6 +242,9 @@ impl SpdmPalAlloc for TestPal {
     }
 
     fn alloc_bytes(&self, _io: &impl SpdmPalIo, len: usize) -> PalResult<Self::Bytes<'_>> {
+        if let Some(err) = self.next_alloc_bytes_error.take() {
+            return Err(err);
+        }
         Ok(vec![0u8; len])
     }
 
