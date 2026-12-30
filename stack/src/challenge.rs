@@ -74,9 +74,10 @@ pub(crate) fn handle_challenge<'a, Pal: SpdmPal>(
             .ok_or(SPDM_INVALID_REQUEST)?;
         requester_context = Some(ctx);
     }
-
-    // Append CHALLENGE request to M1 transcript.
-    state.transcript.append_m1(pal, req)?;
+    // M1 takes the CHALLENGE as defined, without any bytes past its end.
+    let req_len =
+        SpdmMsgHdrPdu::SIZE + ChallengeReqBody::SIZE + requester_context.map_or(0, |ctx| ctx.len());
+    let req = req.get(..req_len).ok_or(SPDM_INVALID_REQUEST)?;
 
     let asym_algo = state.asym_algo();
 
@@ -168,8 +169,10 @@ pub(crate) fn handle_challenge<'a, Pal: SpdmPal>(
     body.encode_with_header(state.version, &mut WireWriter::new(body_slot))
         .map_err(|_| SPDM_UNSPECIFIED)?;
 
-    // Append CHALLENGE_AUTH response (without signature) to M1.
-    // Only the SPDM message bytes, not transport padding.
+    // Append CHALLENGE and CHALLENGE_AUTH (without signature) to M1 only
+    // once the response is built, so that a CHALLENGE answered with ERROR
+    // leaves M1 as it was. Only the SPDM message bytes, not transport padding.
+    state.transcript.append_m1(pal, req)?;
     let prefix = resp.get(head..head + no_sig_len).ok_or(SPDM_UNSPECIFIED)?;
     state.transcript.append_m1(pal, prefix)?;
 
