@@ -324,3 +324,50 @@ fn doe_and_mctp_challenge_chunking_preserves_payload_and_signing_transcript() {
         }
     }
 }
+
+/// The M1 bytes that the last CHALLENGE_AUTH signed.
+fn signed_m1(pal: &TestPal) -> Vec<u8> {
+    pal.hash_finishes
+        .borrow()
+        .iter()
+        .rev()
+        .find(|bytes| bytes.starts_with(b"VCA"))
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn challenge_error_leaves_m1_for_the_next_challenge() {
+    let pal = TestPal::default();
+    let mut state = mldsa_state(SpdmVersion::V14);
+    state.transcript.append_vca(&pal, b"VCA").unwrap();
+    let req = challenge_request(SpdmVersion::V14, 0, 0);
+
+    // Without CHUNK, an ML-DSA-87 CHALLENGE_AUTH cannot be delivered.
+    let io = TestIo::message(req.clone());
+    assert!(handle_challenge(&mut state, &pal, &io).is_err());
+    assert!(state.transcript.m1.is_none());
+
+    state.negotiated_base_asym_sel = AsymAlgos::ECDSA_ECC_NIST_P384;
+    state.negotiated_pqc_asym_sel = PqcAsymAlgos::EMPTY;
+    let rsp = handle_challenge(&mut state, &pal, &io).unwrap();
+    let (prefix, _) = split_signature(&rsp, true, ECC_P384_SIGNATURE_SIZE);
+    assert_eq!(signed_m1(&pal), [b"VCA", &req[..], prefix].concat());
+}
+
+#[test]
+fn challenge_m1_excludes_bytes_past_the_request() {
+    for version in [SpdmVersion::V12, SpdmVersion::V13] {
+        let pal = TestPal::default();
+        let mut state = ecdsa_state(version);
+        state.transcript.append_vca(&pal, b"VCA").unwrap();
+        let req = challenge_request(version, 0, 0);
+        let mut padded = req.clone();
+        padded.extend_from_slice(&[0xEE; 3]);
+
+        let rsp = handle_challenge(&mut state, &pal, &TestIo::message(padded)).unwrap();
+        let (prefix, _) =
+            split_signature(&rsp, version >= SpdmVersion::V13, ECC_P384_SIGNATURE_SIZE);
+        assert_eq!(signed_m1(&pal), [b"VCA", &req[..], prefix].concat());
+    }
+}
