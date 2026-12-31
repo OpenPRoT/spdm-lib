@@ -20,7 +20,7 @@
 //! certificate-sized allocation.
 
 use spdm_codec::{
-    AsymAlgos, CapFlags, HashAlgos, PqcAsymAlgos, ReqRespCode, SetCertificateReqBody,
+    AsymAlgos, CapFlags, HashAlgos, PqcAsymAlgos, ReqRespCode, ResponseBody, SetCertificateReqBody,
     SetCertificateRsp, SpdmMsgHdrPdu, SpdmVersion,
 };
 use spdm_errors::as_spdm_wire;
@@ -52,6 +52,20 @@ pub(crate) fn handle_set_certificate<'a, Pal: SpdmPal>(
     }
     let slot_id = handle_set_certificate_request(state, pal, io, req)?;
     build_response(pal, io, state.version, &SetCertificateRsp { slot_id })
+}
+
+/// Handles a SET_CERTIFICATE `req` that arrived in a secured message and
+/// returns the response with the length of its SPDM message.
+pub(crate) fn handle_secured_set_certificate<'a, Pal: SpdmPal>(
+    state: &mut ConnectionState<Pal::State, <Pal as SpdmPalAlloc>::LargeBuf>,
+    pal: &'a Pal,
+    io: &<Pal as SpdmPalIoTransport>::Io<'_>,
+    req: &[u8],
+) -> SpdmResult<(PalBytes<'a, Pal>, usize)> {
+    let slot_id = handle_set_certificate_request(state, pal, io, req)?;
+    let body = SetCertificateRsp { slot_id };
+    let rsp = build_response(pal, io, state.version, &body)?;
+    Ok((rsp, body.encoded_size()))
 }
 
 pub(crate) fn handle_set_certificate_request<Pal: SpdmPal>(

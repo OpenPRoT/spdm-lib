@@ -1017,6 +1017,10 @@ fn handle_secured_inner<'a, Pal: SpdmPal, Vdm: SpdmVdmBackend, const MAX_SESSION
                 .ok_or(SPDM_UNSPECIFIED)?;
             (chunk_send_ack, spdm_len)
         }
+        #[cfg(feature = "set-certificate")]
+        ReqRespCode::SET_CERTIFICATE => {
+            crate::set_certificate::handle_secured_set_certificate(state, pal, io, spdm_msg)?
+        }
         _ => return Err(SPDM_UNSUPPORTED_REQUEST.with_data(spdm_hdr.code.0)),
     };
 
@@ -1062,6 +1066,9 @@ fn validate_message_allowed_phase(
         | ReqRespCode::VENDOR_DEFINED_REQUEST
         | ReqRespCode::CHUNK_GET
         | ReqRespCode::CHUNK_SEND => application_key(),
+        #[cfg(feature = "set-certificate")]
+        ReqRespCode::SET_CERTIFICATE => application_key(),
+        #[cfg(not(feature = "set-certificate"))]
         ReqRespCode::SET_CERTIFICATE => Err(SPDM_UNSUPPORTED_REQUEST.with_data(code.0)),
         ReqRespCode::FINISH => {
             if session_state == SessionState::HandshakeInProgress {
